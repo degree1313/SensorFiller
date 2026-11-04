@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Outline App</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<main>
+  <section class="toolbar">
+    <div class="tool-group">
+      <button id="undoBtn" disabled>
+        ↶ Undo <span class="shortcut">Ctrl Z</span>
+      </button>
+      <button id="clearBtn" class="danger" disabled>
+        ✕ Clear
+      </button>
+    </div>
+
+    <div class="tool-group">
+      <button id="fillBtn" class="primary" disabled>
+        ✓ Fill outline
+      </button>
+    </div>
+  </section>
+
+  <section class="canvas-panel" id="canvasPanel">
+    <!-- <div class="canvas-label">Drawing workspace</div> -->
+    <canvas id="drawingCanvas" aria-label="Outline drawing canvas"></canvas>
+  </section>
+
+  <footer class="bottom-bar">
+    <div class="stats">
+      <span>Vertices: <strong id="vertexCount">0</strong></span>
+      <span>Segments: <strong id="segmentCount">0</strong></span>
+      <span id="areaStat" hidden>Area: <strong id="areaValue">—</strong></span>
+    </div>
+    <!-- <div class="legend">
+      <span class="legend-dot"></span>
+      <span id="helpText">Click to place a point · Esc to cancel preview</span>
+    </div> -->
+    <div class="leged">
+      <span class="legend-dot"></span>
+      <span id="statusText">Ready to draw</span>
+    </div>
+  </footer>
+</main>
+<script src="script.js"></script>
+</body>
+</html>
