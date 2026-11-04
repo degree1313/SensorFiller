@@ -152,6 +152,33 @@ button.danger {
   color: #fda4af;
 }
 
+.params label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.params select,
+.params input {
+  width: 64px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid #34425b;
+  border-radius: 8px;
+  background: #0d1526;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.params select:focus,
+.params input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 .shortcut {
   color: var(--muted);
   font-size: 11px;

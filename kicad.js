@@ -1,0 +1,233 @@
+// KiCad board generator.
+//
+// Takes the fill result from script.js and the cell template from
+// cell_template.js and writes one .kicad_pcb holding both sensing boards
+// side by side: the upper board (comb electrodes, row/column nets) and the
+// lower board (per-cell ground + shared shield, edge slots, S pour on In2).
+//
+// Every cell is a stamped copy of the template with its nets renamed, so the
+// copper inside each cell matches the hand-drawn cell exactly. The links
+// between cells and the escape routes to a connector are NOT generated:
+// cells on the same net show up as ratsnest lines in KiCad, ready to route.
+//
+// Output uses the KiCad 7 file format (version 20221018) so KiCad 7, 8, 9
+// and 10 can all open it.
+
+(function () {
+  const VERSION = 20221018;
+  const BOARD_GAP_MM = 15;   // space between the upper and lower boards
+  const PAGE_OFFSET = { x: 30, y: 40 };
+  const EDGE_W = 0.05;
+
+  function uuid() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    });
+  }
+
+  const f = (v) => {
+    const s = (Math.round(v * 1e6) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    return s === '-0' ? '0' : s;
+  };
+  const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+  const LAYERS = `  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" signal)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (32 "B.Adhes" user "B.Adhesive")
+    (33 "F.Adhes" user "F.Adhesive")
+    (34 "B.Paste" user)
+    (35 "F.Paste" user)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (40 "Dwgs.User" user "User.Drawings")
+    (41 "Cmts.User" user "User.Comments")
+    (42 "Eco1.User" user "User.Eco1")
+    (43 "Eco2.User" user "User.Eco2")
+    (44 "Edge.Cuts" user)
+    (45 "Margin" user)
+    (46 "B.CrtYd" user "B.Courtyard")
+    (47 "F.CrtYd" user "F.Courtyard")
+    (48 "B.Fab" user)
+    (49 "F.Fab" user)
+    (50 "User.1" user)
+    (51 "User.2" user)
+    (52 "User.3" user)
+    (53 "User.4" user)
+  )`;
+
+  function generateKicadPcb(fill, tpl) {
+    if (!fill || !fill.cells.length) throw new Error('Nothing to export: fill the outline first.');
+    if (!tpl) throw new Error('cell_template.js is missing.');
+
+    if (Math.abs(fill.params.pitch - tpl.pitch) > 1e-6) {
+      throw new Error(
+        `The cell template is drawn for a ${tpl.pitch} mm pitch, but the fill uses ` +
+        `${fill.params.pitch} mm. Set Pitch to ${tpl.pitch} before exporting.`);
+    }
+
+    const xs = fill.poly.map((v) => v.x);
+    const width = Math.max(...xs) - Math.min(...xs);
+
+    const upperOff = { x: PAGE_OFFSET.x, y: PAGE_OFFSET.y };
+    const lowerOff = { x: PAGE_OFFSET.x + width + BOARD_GAP_MM, y: PAGE_OFFSET.y };
+
+    // ---- nets -------------------------------------------------------------
+    const netIds = new Map([['', 0]]);
+    const net = (name) => {
+      if (!netIds.has(name)) netIds.set(name, netIds.size);
+      return netIds.get(name);
+    };
+    net('S');
+
+    const items = [];
+
+    const segment = (a, b, w, layer, netName) => items.push(
+      `  (segment (start ${f(a.x)} ${f(a.y)}) (end ${f(b.x)} ${f(b.y)}) (width ${f(w)}) ` +
+      `(layer ${q(layer)}) (net ${net(netName)}) (tstamp ${q(uuid())}))`);
+
+    const via = (p, size, drill, layers, netName) => items.push(
+      `  (via (at ${f(p.x)} ${f(p.y)}) (size ${f(size)}) (drill ${f(drill)}) ` +
+      `(layers ${layers.map(q).join(' ')}) (net ${net(netName)}) (tstamp ${q(uuid())}))`);
+
+    const line = (a, b, layer, w = EDGE_W) => items.push(
+      `  (gr_line (start ${f(a.x)} ${f(a.y)}) (end ${f(b.x)} ${f(b.y)}) ` +
+      `(stroke (width ${f(w)}) (type default)) (layer ${q(layer)}) (tstamp ${q(uuid())}))`);
+
+    const rect = (a, b, layer, w = EDGE_W) => items.push(
+      `  (gr_rect (start ${f(a.x)} ${f(a.y)}) (end ${f(b.x)} ${f(b.y)}) ` +
+      `(stroke (width ${f(w)}) (type default)) (fill none) (layer ${q(layer)}) (tstamp ${q(uuid())}))`);
+
+    const text = (s, p, layer, size = 1.5) => items.push(
+      `  (gr_text ${q(s)} (at ${f(p.x)} ${f(p.y)}) (layer ${q(layer)}) (tstamp ${q(uuid())})\n` +
+      `    (effects (font (size ${f(size)} ${f(size)}) (thickness ${f(size * 0.15)})) (justify left)))`);
+
+    const outline = (off) => {
+      const pts = fill.poly.map((v) => ({ x: v.x + off.x, y: v.y + off.y }));
+      pts.forEach((p, i) => line(p, pts[(i + 1) % pts.length], 'Edge.Cuts'));
+      return pts;
+    };
+
+    const stamp = (part, c, off, roles) => {
+      const cx = c.x + off.x;
+      const cy = c.y + off.y;
+      const at = (p) => ({ x: cx + p[0], y: cy + p[1] });
+      part.segments.forEach((s) => segment(at(s.a), at(s.b), s.w, s.layer, roles[s.role]));
+      part.vias.forEach((v) => via(at(v.at), v.size, v.drill, v.layers, roles[v.role]));
+    };
+
+    // ---- upper board ------------------------------------------------------
+    outline(upperOff);
+    text(`UPPER sensing layer · ${fill.rowCount}x${fill.colCount} grid · ${fill.cells.length} cells`,
+      { x: upperOff.x, y: upperOff.y - 4 }, 'Cmts.User');
+
+    const hp = tpl.pad / 2;
+    fill.cells.forEach((c) => {
+      stamp(tpl.upper, c, upperOff, {
+        colA: c.nets.colA, colB: c.nets.colB, rowA: c.nets.rowA, rowB: c.nets.rowB
+      });
+      rect({ x: c.x + upperOff.x - hp, y: c.y + upperOff.y - hp },
+           { x: c.x + upperOff.x + hp, y: c.y + upperOff.y + hp }, 'User.4');
+    });
+
+    // ---- lower board ------------------------------------------------------
+    const lowerPts = outline(lowerOff);
+    text(`LOWER sensing layer · ground: ${fill.groundScheme}`,
+      { x: lowerOff.x, y: lowerOff.y - 4 }, 'Cmts.User');
+
+    const slotSeen = new Set();
+    fill.cells.forEach((c) => {
+      stamp(tpl.lower, c, lowerOff, { gnd: c.nets.gnd, shield: 'S' });
+      rect({ x: c.x + lowerOff.x - hp, y: c.y + lowerOff.y - hp },
+           { x: c.x + lowerOff.x + hp, y: c.y + lowerOff.y + hp }, 'User.4');
+
+      // Neighbouring cells share the slot on the pitch line between them.
+      (tpl.lower.slots || []).forEach((s) => {
+        const a = { x: c.x + lowerOff.x + s.a[0], y: c.y + lowerOff.y + s.a[1] };
+        const b = { x: c.x + lowerOff.x + s.b[0], y: c.y + lowerOff.y + s.b[1] };
+        const key = [a.x, a.y, b.x, b.y].map((v) => v.toFixed(3)).join(',');
+        if (slotSeen.has(key)) return;
+        slotSeen.add(key);
+        rect(a, b, 'Edge.Cuts');
+      });
+    });
+
+    // Shield pour on In2 of the lower board, same as pads.kicad_pcb.
+    // Not filled here: press B in KiCad to fill zones.
+    items.push(
+      `  (zone (net ${net('S')}) (net_name "S") (layer "In2.Cu") (tstamp ${q(uuid())}) (hatch edge 0.5)\n` +
+      `    (connect_pads (clearance 0.2))\n` +
+      `    (min_thickness 0.2) (filled_areas_thickness no)\n` +
+      `    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))\n` +
+      `    (polygon (pts ${lowerPts.map((p) => `(xy ${f(p.x)} ${f(p.y)})`).join(' ')}))\n` +
+      `  )`);
+
+    // ---- assemble ---------------------------------------------------------
+    const nets = [...netIds.entries()].map(([name, id]) => `  (net ${id} ${q(name)})`);
+
+    return [
+      `(kicad_pcb (version ${VERSION}) (generator SensorFiller)`,
+      `  (general (thickness 1.6))`,
+      `  (paper "A3")`,
+      LAYERS,
+      `  (setup (pad_to_mask_clearance 0))`,
+      ...nets,
+      ...items,
+      `)`,
+      ''
+    ].join('\n');
+  }
+
+  // Design rules matching the cell in pads.kicad_pcb, which is drawn at
+  // 0.1 mm copper clearance (the KiCad default of 0.2 mm flags every comb).
+  // KiCad reads these from the .kicad_pro next to the .kicad_pcb.
+  function generateKicadPro(baseName) {
+    const pro = {
+      board: {
+        design_settings: {
+          defaults: {},
+          rules: {
+            min_clearance: 0.1,
+            min_copper_edge_clearance: 0.3,
+            min_hole_clearance: 0.2,
+            min_track_width: 0.1,
+            min_via_diameter: 0.4,
+            min_through_hole_diameter: 0.2
+          }
+        }
+      },
+      meta: { filename: `${baseName}.kicad_pro`, version: 1 },
+      net_settings: {
+        classes: [{
+          name: 'Default',
+          clearance: 0.1,
+          track_width: 0.2,
+          via_diameter: 0.55,
+          via_drill: 0.3,
+          microvia_diameter: 0.3,
+          microvia_drill: 0.1,
+          diff_pair_gap: 0.25,
+          diff_pair_width: 0.2,
+          diff_pair_via_gap: 0.25,
+          wire_width: 6,
+          bus_width: 12,
+          line_style: 0,
+          pcb_color: 'rgba(0, 0, 0, 0.000)',
+          schematic_color: 'rgba(0, 0, 0, 0.000)',
+          priority: 2147483647
+        }],
+        meta: { version: 3 }
+      }
+    };
+    return JSON.stringify(pro, null, 2) + '\n';
+  }
+
+  window.generateKicadPcb = generateKicadPcb;
+  window.generateKicadPro = generateKicadPro;
+})();
