@@ -143,11 +143,44 @@ def extract(board, col, row):
 
     return {
         "source": f"pads.kicad_pcb cell col {c1}, row {r1}",
+        "connectors": extract_connectors(board),
         "pitch": PITCH,
         "pad": PAD,
         "upper": {"segments": us, "vias": uv},
         "lower": {"segments": ls, "vias": lv, "slots": slots},
     }
+
+
+# Connectors on pads.kicad_pcb, by footprint name. The generator rebuilds
+# them from pad geometry (KiCad 10 footprint syntax doesn't load in KiCad 7),
+# so in KiCad use "Change Footprint" to swap in the library part if you want
+# the full silkscreen/fab graphics back.
+CONNECTORS = {
+    "upper": "Hirose_FH28D_50_Straight_Flex_Tail",
+    "lower": "UART Conn:28FPC_Common_Shield",
+}
+
+
+def extract_connectors(board):
+    out = {}
+    for side, name in CONNECTORS.items():
+        fp = next((f for f in children(board, "footprint") if f[1] == name), None)
+        if fp is None:
+            continue
+        ref = next((p[2] for p in children(fp, "property") if p[1] == "Reference"), "J")
+        pads = []
+        for p in children(fp, "pad"):
+            pads.append({
+                "num": str(p[1]).replace(".0", ""),
+                "type": p[2],
+                "shape": p[3],
+                "at": child(p, "at")[1:3],
+                "size": child(p, "size")[1:3],
+                "layers": child(p, "layers")[1:],
+                "net": net_name(p) if child(p, "net") else None,
+            })
+        out[side] = {"footprint": name, "ref": ref, "pads": pads}
+    return out
 
 
 def main():
@@ -166,7 +199,8 @@ def main():
         encoding="utf-8")
     print(f"{args.out}: upper {len(tpl['upper']['segments'])} segs / {len(tpl['upper']['vias'])} vias, "
           f"lower {len(tpl['lower']['segments'])} segs / {len(tpl['lower']['vias'])} vias / "
-          f"{len(tpl['lower']['slots'])} slots")
+          f"{len(tpl['lower']['slots'])} slots, connectors: "
+          + ", ".join(f"{k}={v['footprint']} ({len(v['pads'])} pins)" for k, v in tpl["connectors"].items()))
 
 
 if __name__ == "__main__":

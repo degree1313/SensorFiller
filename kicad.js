@@ -62,6 +62,72 @@
     (53 "User.4" user)
   )`;
 
+  // ---- pinout ---------------------------------------------------------------
+  //
+  // Upper connector (50-pin FH28D in pads.kicad_pcb): the 2R + 2C electrode
+  // nets go on a centred block of pins, grouped like the original board:
+  // all C..E4, then each row's E2/E3 pair from the last row up, then all
+  // C..E1. Pins outside the block are left NC (on pads.kicad_pcb they carry
+  // the separate pressure-matrix rows/cols, which this tool doesn't place).
+  //
+  // Lower connector (28-pin FPC): pins that carry S on the original stay S;
+  // grounds fill the original G pins starting from the one next to S
+  // (that's where G1 sits on pads.kicad_pcb).
+  const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+  function buildPinout(fill, tpl) {
+    const conn = tpl.connectors || {};
+    const pinNum = (p) => parseInt(p.num, 10);
+
+    const colsN = fill.colCount;
+    const rowsN = fill.rowCount;
+    const upperNets = [];
+    for (let c = 1; c <= colsN; c++) upperNets.push(`C${c}E4`);
+    for (let r = rowsN; r >= 1; r--) upperNets.push(`R${r}E2`, `R${r}E3`);
+    for (let c = colsN; c >= 1; c--) upperNets.push(`C${c}E1`);
+
+    const out = {};
+
+    if (conn.upper) {
+      const pads = [...conn.upper.pads].sort((a, b) => pinNum(a) - pinNum(b));
+      const cap = pads.length;
+      const used = Math.min(upperNets.length, cap);
+      const start = Math.floor((cap - used) / 2);
+      out.upper = {
+        ref: 'J1',
+        footprint: conn.upper.footprint,
+        pins: pads.map((p, i) => ({
+          pin: p.num,
+          net: i >= start && i < start + used ? upperNets[i - start] : null
+        })),
+        used,
+        overflow: upperNets.slice(cap)
+      };
+    }
+
+    if (conn.lower) {
+      const pads = [...conn.lower.pads].sort((a, b) => pinNum(a) - pinNum(b));
+      const grounds = [...new Set(fill.cells.map((c) => c.nets.gnd))].sort(natural);
+      const shieldPins = new Set(pads.filter((p) => p.net === 'S').map((p) => p.num));
+      // Ground slots, nearest the shield pins first.
+      const gPins = pads.filter((p) => !shieldPins.has(p.num)).reverse();
+      const assign = new Map();
+      gPins.forEach((p, i) => { if (i < grounds.length) assign.set(p.num, grounds[i]); });
+      out.lower = {
+        ref: 'J2',
+        footprint: conn.lower.footprint,
+        pins: pads.map((p) => ({
+          pin: p.num,
+          net: shieldPins.has(p.num) ? 'S' : (assign.get(p.num) || null)
+        })),
+        used: shieldPins.size + Math.min(grounds.length, gPins.length),
+        overflow: grounds.slice(gPins.length)
+      };
+    }
+
+    return out;
+  }
+
   function generateKicadPcb(fill, tpl) {
     if (!fill || !fill.cells.length) throw new Error('Nothing to export: fill the outline first.');
     if (!tpl) throw new Error('cell_template.js is missing.');
@@ -168,6 +234,41 @@
       `    (polygon (pts ${lowerPts.map((p) => `(xy ${f(p.x)} ${f(p.y)})`).join(' ')}))\n` +
       `  )`);
 
+    // ---- connectors -------------------------------------------------------
+    // Rebuilt from the pad geometry of pads.kicad_pcb, placed just below each
+    // board's outline, centred. Move them (and add the flex tail) in KiCad.
+    const pinout = fill.pinout || buildPinout(fill, tpl);
+    const ys = fill.poly.map((v) => v.y);
+    const below = Math.max(...ys) + 6;
+    const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
+
+    const footprint = (side, off) => {
+      const src = tpl.connectors && tpl.connectors[side];
+      const po = pinout[side];
+      if (!src || !po) return;
+      const netOf = new Map(po.pins.map((p) => [p.pin, p.net]));
+      const at = { x: off.x + midX, y: off.y + below };
+      const xsP = src.pads.map((p) => p.at[0]);
+      const half = (Math.max(...xsP) - Math.min(...xsP)) / 2 + 1;
+      const pads = src.pads.map((p) => {
+        const n = netOf.get(p.num);
+        return `    (pad ${q(p.num)} ${p.type} ${p.shape} (at ${f(p.at[0])} ${f(p.at[1])}) ` +
+          `(size ${f(p.size[0])} ${f(p.size[1])}) (layers ${p.layers.map(q).join(' ')})` +
+          (n ? ` (net ${net(n)} ${q(n)})` : '') + ` (tstamp ${q(uuid())}))`;
+      }).join('\n');
+      items.push(
+        `  (footprint ${q(src.footprint)} (layer "F.Cu") (tstamp ${q(uuid())}) (at ${f(at.x)} ${f(at.y)})\n` +
+        `    (fp_text reference ${q(po.ref)} (at 0 -3) (layer "F.SilkS") (tstamp ${q(uuid())})\n` +
+        `      (effects (font (size 1 1) (thickness 0.15))))\n` +
+        `    (fp_text value ${q(src.footprint)} (at 0 3) (layer "F.Fab") (tstamp ${q(uuid())})\n` +
+        `      (effects (font (size 1 1) (thickness 0.15))))\n` +
+        `    (fp_rect (start ${f(-half)} -2.2) (end ${f(half)} 2.2) ` +
+        `(stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd") (tstamp ${q(uuid())}))\n` +
+        pads + '\n  )');
+    };
+    footprint('upper', upperOff);
+    footprint('lower', lowerOff);
+
     // ---- assemble ---------------------------------------------------------
     const nets = [...netIds.entries()].map(([name, id]) => `  (net ${id} ${q(name)})`);
 
@@ -229,5 +330,6 @@
   }
 
   window.generateKicadPcb = generateKicadPcb;
+  window.buildPinout = buildPinout;
   window.generateKicadPro = generateKicadPro;
 })();

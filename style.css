@@ -179,6 +179,78 @@ button.danger {
   border-color: var(--accent);
 }
 
+.params select {
+  width: auto;
+}
+
+.pinout caption {
+  max-width: 320px;
+}
+
+.cell-size {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 4px;
+}
+
+.pinout {
+  border: 1px solid #263248;
+  border-radius: 12px;
+  background: #0f172a;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.pinout summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.pinout summary span {
+  color: var(--muted);
+  font-weight: 400;
+  margin-left: 8px;
+}
+
+.pinout-actions {
+  margin: 10px 0;
+}
+
+.pinout-tables {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  flex-wrap: wrap;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.pinout table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.pinout caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: 6px;
+}
+
+.pinout td,
+.pinout th {
+  padding: 2px 10px;
+  border-bottom: 1px solid #1e293b;
+  text-align: left;
+}
+
+.pinout .nc {
+  color: #55627a;
+}
+
+.pinout .warn {
+  color: #fbbf24;
+}
+
 .shortcut {
   color: var(--muted);
   font-size: 11px;
@@ -302,4 +374,7 @@ canvas {
   .subtitle { display: none; }
   .status { font-size: 0; }
   .shortcut { display: none; }
+}
+.params label[hidden] {
+  display: none;
 }

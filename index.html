@@ -20,11 +20,16 @@
     </div>
 
     <div class="tool-group params">
-      <label>Scale <input id="scaleInput" type="number" min="0.5" step="0.5" value="4"> px/mm</label>
-      <label>Pitch <input id="pitchInput" type="number" min="1" step="0.1" value="8"> mm</label>
-      <label>Pad <input id="padInput" type="number" min="0.5" step="0.1" value="6.5"> mm</label>
+      <label>Cell
+        <select id="cellTypeSelect" title="Which sensor cell fills the outline">
+          <option value="photodiode">Photodiode (TCS34725)</option>
+          <option value="capacitive">Capacitive (CoinFT comb)</option>
+        </select>
+      </label>
+      <label title="Zoom only: the outline and cells keep their size in mm">Zoom <input id="scaleInput" type="number" min="0.5" step="0.5" value="4"> px/mm</label>
+      <span class="cell-size" id="cellSize" title="Fixed by the cell template (pads.kicad_pcb)">Cell —</span>
       <label>Margin <input id="marginInput" type="number" min="0" step="0.1" value="0"> mm</label>
-      <label>Ground
+      <label id="groundLabel">Ground
         <select id="groundSelect" title="How the lower-board ground electrodes are wired">
           <option value="individual">Individual (G per cell)</option>
           <option value="diagonal">Diagonal bus (r+c)</option>
@@ -51,6 +56,14 @@
     <canvas id="drawingCanvas" aria-label="Outline drawing canvas"></canvas>
   </section>
 
+  <details class="pinout" id="pinoutPanel" hidden>
+    <summary>Pinout <span id="pinoutSummary"></span></summary>
+    <div class="pinout-actions">
+      <button id="pinoutCsvBtn">⤓ Pinout CSV</button>
+    </div>
+    <div class="pinout-tables" id="pinoutBody"></div>
+  </details>
+
   <footer class="bottom-bar">
     <div class="stats">
       <span>Vertices: <strong id="vertexCount">0</strong></span>
@@ -59,7 +72,7 @@
       <span id="fillStat" hidden>
         Cells: <strong id="cellCount">0</strong> ·
         Grid: <strong id="gridSize">—</strong> ·
-        Channels: <strong id="channelCount">—</strong>
+        Wires: <strong id="channelCount">—</strong>
       </span>
     </div>
     <!-- <div class="legend">
@@ -74,6 +87,8 @@
 </main>
 <script src="cell_template.js"></script>
 <script src="kicad.js"></script>
+<script src="photodiode_template.js"></script>
+<script src="photodiode.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

@@ -14,8 +14,14 @@ const statusText = document.getElementById('statusText');
 
 const exportBtn = document.getElementById('exportBtn');
 const scaleInput = document.getElementById('scaleInput');
-const pitchInput = document.getElementById('pitchInput');
-const padInput = document.getElementById('padInput');
+const cellSize = document.getElementById('cellSize');
+const pinoutPanel = document.getElementById('pinoutPanel');
+const pinoutBody = document.getElementById('pinoutBody');
+const pinoutSummary = document.getElementById('pinoutSummary');
+const pinoutCsvBtn = document.getElementById('pinoutCsvBtn');
+
+const cellTypeSelect = document.getElementById('cellTypeSelect');
+const groundLabel = document.getElementById('groundLabel');
 const marginInput = document.getElementById('marginInput');
 const groundSelect = document.getElementById('groundSelect');
 const kicadBtn = document.getElementById('kicadBtn');
@@ -239,24 +245,20 @@ function updateUI() {
   kicadBtn.disabled = exportBtn.disabled;
 
   fillStat.hidden = !fill;
+  if (!fill || !fill.cells.length) pinoutPanel.hidden = true;
   if (fill) {
     cellCount.textContent = fill.cells.length;
     gridSize.textContent = fill.cells.length
       ? `${fill.rowCount} rows × ${fill.colCount} cols`
       : '—';
-    channelCount.textContent = fill.cells.length
-      ? `${fill.channels} (+${fill.groundCount} G, 1 S)`
-      : '—';
+    channelCount.textContent = fill.cells.length ? fill.channelText : '—';
   }
 
   if (hoverCell) {
-    const n = hoverCell.nets;
-    statusText.textContent =
-      `Cell r${hoverCell.row} c${hoverCell.col} · ` +
-      `${n.colA}/${n.colB} · ${n.rowA}/${n.rowB} · ${n.gnd}`;
+    statusText.textContent = `Cell r${hoverCell.row} c${hoverCell.col} · ${hoverText(hoverCell)}`;
   } else if (fill && fill.cells.length === 0) {
     statusText.textContent = 'No cell fits inside this outline at the current pitch';
-  } else if (fill && fill.splitLines.length) {
+  } else if (fill && fill.splitLines && fill.splitLines.length) {
     statusText.textContent =
       `Filled · ${fill.splitLines.length} row/col line(s) are split by the outline ` +
       `(${fill.splitLines.slice(0, 4).join(', ')}${fill.splitLines.length > 4 ? '…' : ''})`;
@@ -373,8 +375,25 @@ fillBtn.addEventListener('click', () => {
 exportBtn.addEventListener('click', exportFill);
 kicadBtn.addEventListener('click', exportKicad);
 
+// Zoom: rescale the drawn points so the outline keeps its size in mm.
+let lastScale = pxPerMm();
+scaleInput.addEventListener('input', () => {
+  const k = pxPerMm();
+  const r = k / lastScale;
+  lastScale = k;
+  vertices = vertices.map((v) => ({ x: v.x * r, y: v.y * r }));
+  if (fill) runFill();
+  else render();
+});
+
+cellTypeSelect.addEventListener('change', () => {
+  updateCellTypeUI();
+  if (fill) runFill();
+  else render();
+});
+
 // Re-run the fill live when a parameter changes.
-[scaleInput, pitchInput, padInput, marginInput, groundSelect].forEach((input) => {
+[marginInput, groundSelect].forEach((input) => {
   input.addEventListener(input.tagName === 'SELECT' ? 'change' : 'input', () => {
     if (fill) runFill();
     else render();
@@ -398,9 +417,41 @@ window.addEventListener('keydown', (e) => {
 /*  Sensor fill                                                        */
 /* ------------------------------------------------------------------ */
 
-// Matches the array in pads.kicad_pcb: cells on an 8 mm pitch, each with a
-// 6.5 mm x 6.5 mm sensing area (the User.4 rectangles), leaving 1.5 mm
-// between cells for the row/column interconnect.
+// Cell types. Each one's pitch is fixed by its KiCad template; it is not a
+// user setting.
+//
+//   photodiode  TCS34725 unit from singleunit_corner.kicad_pcb, pitch from
+//               4b4TCS.kicad_pcb (4.415 x 4.796 mm). Every sensor has its own
+//               I2C pair (/SCn, /SDn); 3.3V, GND and /NMOS Cntrl are shared.
+//               The LED + resistor sit at the cell's bottom-right corner, so a
+//               cell only gets them when its right, lower and diagonal
+//               neighbours exist (the 4x4 has 9 LEDs for 16 sensors).
+//   capacitive  CoinFT-style comb cell from pads.kicad_pcb, 8 mm pitch, nets
+//               shared along rows and columns.
+const CELL_TYPES = {
+  photodiode: {
+    label: 'Photodiode (TCS34725)',
+    get tpl() { return window.PHOTODIODE_TEMPLATE; },
+    get pitchX() { return this.tpl.pitchX; },
+    get pitchY() { return this.tpl.pitchY; }
+  },
+  capacitive: {
+    label: 'Capacitive (CoinFT comb)',
+    get tpl() { return window.CELL_TEMPLATE; },
+    get pitchX() { return this.tpl.pitch; },
+    get pitchY() { return this.tpl.pitch; }
+  }
+};
+
+function cellType() { return cellTypeSelect.value; }
+
+function updateCellTypeUI() {
+  const t = CELL_TYPES[cellType()];
+  cellSize.textContent = cellType() === 'capacitive'
+    ? `Cell ${t.pitchX} × ${t.pitchY} mm · pad ${t.tpl.pad} mm`
+    : `Cell ${t.pitchX} × ${t.pitchY} mm`;
+  groundLabel.hidden = cellType() !== 'capacitive';
+}
 
 function num(input, fallback) {
   const v = parseFloat(input.value);
@@ -410,12 +461,19 @@ function num(input, fallback) {
 function pxPerMm() { return num(scaleInput, 4); }
 
 function fillParams() {
-  const pitch = num(pitchInput, 8);
-  return {
-    pitch,
-    pad: Math.min(num(padInput, 6.5), pitch),
+  const type = cellType();
+  const t = CELL_TYPES[type];
+  const p = {
+    type,
+    px: t.pitchX,
+    py: t.pitchY,
     margin: Math.max(0, parseFloat(marginInput.value) || 0)
   };
+  if (type === 'capacitive') {
+    p.pitch = t.pitchX;
+    p.pad = t.tpl.pad;
+  }
+  return p;
 }
 
 // Even-odd point in polygon.
@@ -441,20 +499,20 @@ function segmentsIntersect(p1, p2, p3, p4) {
   return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
 }
 
-// True when the axis-aligned square [x, x+s] x [y, y+s] lies entirely
+// True when the axis-aligned rectangle [x, x+w] x [y, y+h] lies entirely
 // inside the polygon: all corners inside, no outline vertex inside the
-// square, and no outline edge crossing a square edge. This is what makes
-// concave outlines (L shapes, notches) come out right.
-function squareInside(x, y, s, poly) {
+// rectangle, and no outline edge crossing a rectangle edge. This is what
+// makes concave outlines (L shapes, notches) come out right.
+function rectInside(x, y, w, h, poly) {
   const c = [
-    { x, y }, { x: x + s, y },
-    { x: x + s, y: y + s }, { x, y: y + s }
+    { x, y }, { x: x + w, y },
+    { x: x + w, y: y + h }, { x, y: y + h }
   ];
 
   if (!c.every((p) => pointInPolygon(p, poly))) return false;
 
   for (const v of poly) {
-    if (v.x > x && v.x < x + s && v.y > y && v.y < y + s) return false;
+    if (v.x > x && v.x < x + w && v.y > y && v.y < y + h) return false;
   }
 
   for (let i = 0; i < poly.length; i++) {
@@ -478,22 +536,18 @@ function outlineMm() {
   };
 }
 
-// Place cells for one grid offset. A cell "fits" when its full pitch
-// square (pad + routing gap), shrunk by nothing and grown by the margin,
-// lies inside the outline.
+// Place cells for one grid offset. A cell fits when its whole pitch
+// rectangle, grown by the margin, lies inside the outline.
 function placeCells(poly, ox, oy, p) {
-  const xs = poly.map((v) => v.x);
-  const ys = poly.map((v) => v.y);
-  const maxX = Math.max(...xs);
-  const maxY = Math.max(...ys);
-  const keep = p.pitch + 2 * p.margin;
+  const maxX = Math.max(...poly.map((v) => v.x));
+  const maxY = Math.max(...poly.map((v) => v.y));
   const out = [];
 
-  for (let gy = 0; oy + gy * p.pitch + p.pitch <= maxY + 1e-9; gy++) {
-    for (let gx = 0; ox + gx * p.pitch + p.pitch <= maxX + 1e-9; gx++) {
-      const x = ox + gx * p.pitch;
-      const y = oy + gy * p.pitch;
-      if (squareInside(x - p.margin, y - p.margin, keep, poly)) {
+  for (let gy = 0; oy + (gy + 1) * p.py <= maxY + 1e-9; gy++) {
+    for (let gx = 0; ox + (gx + 1) * p.px <= maxX + 1e-9; gx++) {
+      const x = ox + gx * p.px;
+      const y = oy + gy * p.py;
+      if (rectInside(x - p.margin, y - p.margin, p.px + 2 * p.margin, p.py + 2 * p.margin, poly)) {
         out.push({ gx, gy, x, y });
       }
     }
@@ -515,37 +569,28 @@ function runFill() {
 
   for (let i = 0; i < steps; i++) {
     for (let j = 0; j < steps; j++) {
-      const ox = (i / steps) * p.pitch;
-      const oy = (j / steps) * p.pitch;
+      const ox = (i / steps) * p.px;
+      const oy = (j / steps) * p.py;
       const cells = placeCells(poly, ox, oy, p);
       if (!cells.length) continue;
 
-      const mx = cells.reduce((s, c) => s + c.x, 0) / cells.length + p.pitch / 2;
-      const my = cells.reduce((s, c) => s + c.y, 0) / cells.length + p.pitch / 2;
+      const mx = cells.reduce((s, c) => s + c.x, 0) / cells.length + p.px / 2;
+      const my = cells.reduce((s, c) => s + c.y, 0) / cells.length + p.py / 2;
       const offCentre = Math.hypot(mx - cx, my - cy);
 
       if (!best || cells.length > best.cells.length ||
           (cells.length === best.cells.length && offCentre < best.offCentre - 1e-6)) {
-        best = { cells, ox, oy, offCentre };
+        best = { cells, offCentre };
       }
     }
   }
 
   fill = buildFill(best ? best.cells : [], p, origin, poly);
   hoverCell = null;
+  renderPinout();
   render();
 }
 
-// Number the occupied rows/columns and assign nets using the same naming
-// as pads.kicad_pcb: column electrodes C<c>E1 / C<c>E4, row electrodes
-// R<r>E2 / R<r>E3, shared shield S. The lower-board ground depends on the
-// selected scheme:
-//   individual: G<n> per cell, numbered row-major (as in pads.kicad_pcb)
-//   diagonal:   G<r+c-1>, cells on the same anti-diagonal share a ground.
-//               Any two cells in the same row or the same column get
-//               different grounds, so an electrode shared along a row or
-//               column still sees a unique ground per cell.
-//   common:     one G for every cell.
 function buildFill(cells, p, origin, poly) {
   const gys = [...new Set(cells.map((c) => c.gy))].sort((a, b) => a - b);
   const gxs = [...new Set(cells.map((c) => c.gx))].sort((a, b) => a - b);
@@ -554,25 +599,73 @@ function buildFill(cells, p, origin, poly) {
 
   cells.sort((a, b) => a.gy - b.gy || a.gx - b.gx);
 
-  const out = cells.map((c, i) => {
-    const row = rowOf.get(c.gy);
-    const col = colOf.get(c.gx);
-    return {
-      row,
-      col,
-      // Cell centre in mm, relative to the outline's top-left.
-      x: c.x + p.pitch / 2,
-      y: c.y + p.pitch / 2,
-      nets: {
-        colA: `C${col}E1`,
-        colB: `C${col}E4`,
-        rowA: `R${row}E2`,
-        rowB: `R${row}E3`,
-        gnd: groundSelect.value === 'common' ? 'G'
-          : groundSelect.value === 'diagonal' ? `G${row + col - 1}`
-          : `G${i + 1}`,
-        shield: 'S'
-      }
+  const base = cells.map((c) => ({
+    gx: c.gx,
+    gy: c.gy,
+    row: rowOf.get(c.gy),
+    col: colOf.get(c.gx),
+    // Cell centre in mm, relative to the outline's top-left.
+    x: c.x + p.px / 2,
+    y: c.y + p.py / 2
+  }));
+
+  const result = {
+    params: p,
+    type: p.type,
+    origin,
+    poly,
+    cells: base,
+    rowCount: gys.length,
+    colCount: gxs.length
+  };
+
+  if (p.type === 'photodiode') buildPhotodiode(result);
+  else buildCapacitive(result);
+  return result;
+}
+
+// Photodiode: sensors numbered row-major like 4b4TCS.kicad_pcb (U1 top-left).
+function buildPhotodiode(f) {
+  const occupied = new Set(f.cells.map((c) => `${c.gx},${c.gy}`));
+  const has = (gx, gy) => occupied.has(`${gx},${gy}`);
+  let leds = 0;
+
+  f.cells.forEach((c, i) => {
+    const n = i + 1;
+    c.ref = `U${n}`;
+    c.nets = { sc: `/SC${n}`, sd: `/SD${n}` };
+    c.led = has(c.gx + 1, c.gy) && has(c.gx, c.gy + 1) && has(c.gx + 1, c.gy + 1);
+    if (c.led) c.ledRef = `LED${++leds}`;
+  });
+
+  f.ledCount = leds;
+  // One I2C pair per sensor (fixed TCS34725 address) + 3.3V, GND, /NMOS Cntrl.
+  f.channels = 2 * f.cells.length + 3;
+  f.channelText = `${f.channels} lines (${f.cells.length} SC + ${f.cells.length} SD + 3 shared) · ${leds} LEDs`;
+  f.pinout = window.buildPhotodiodePinout(f);
+}
+
+// Capacitive: same naming as pads.kicad_pcb: column electrodes C<c>E1 /
+// C<c>E4, row electrodes R<r>E2 / R<r>E3, shared shield S. The lower-board
+// ground depends on the selected scheme:
+//   individual: G<n> per cell, numbered row-major (as in pads.kicad_pcb)
+//   diagonal:   G<r+c-1>, cells on the same anti-diagonal share a ground.
+//               Any two cells in the same row or the same column get
+//               different grounds, so an electrode shared along a row or
+//               column still sees a unique ground per cell.
+//   common:     one G for every cell.
+function buildCapacitive(f) {
+  f.cells.forEach((c, i) => {
+    const { row, col } = c;
+    c.nets = {
+      colA: `C${col}E1`,
+      colB: `C${col}E4`,
+      rowA: `R${row}E2`,
+      rowB: `R${row}E3`,
+      gnd: groundSelect.value === 'common' ? 'G'
+        : groundSelect.value === 'diagonal' ? `G${row + col - 1}`
+        : `G${i + 1}`,
+      shield: 'S'
     };
   });
 
@@ -581,7 +674,7 @@ function buildFill(cells, p, origin, poly) {
   const splitLines = [];
   const check = (key, other, label) => {
     const groups = new Map();
-    out.forEach((c) => {
+    f.cells.forEach((c) => {
       if (!groups.has(c[key])) groups.set(c[key], []);
       groups.get(c[key]).push(c[other]);
     });
@@ -595,19 +688,28 @@ function buildFill(cells, p, origin, poly) {
   check('row', 'col', 'R');
   check('col', 'row', 'C');
 
-  return {
-    params: p,
-    groundScheme: groundSelect.value,
-    groundCount: new Set(out.map((c) => c.nets.gnd)).size,
-    origin,
-    poly,
-    cells: out,
-    rowCount: gys.length,
-    colCount: gxs.length,
-    // Each row contributes 2 row electrodes, each column 2 column electrodes.
-    channels: 2 * gys.length + 2 * gxs.length,
-    splitLines
+  f.splitLines = splitLines;
+  f.groundScheme = groundSelect.value;
+  f.groundCount = new Set(f.cells.map((c) => c.nets.gnd)).size;
+  // Each row contributes 2 row electrodes, each column 2 column electrodes.
+  f.channels = 2 * f.rowCount + 2 * f.colCount;
+  f.channelText = `${f.channels} (+${f.groundCount} G, 1 S)`;
+
+  const po = window.buildPinout(f, window.CELL_TEMPLATE);
+  f.pinout = {
+    tables: [['upper', 'Upper board'], ['lower', 'Lower board']]
+      .filter(([key]) => po[key])
+      .map(([key, label]) => ({ key, title: label, ...po[key] })),
+    raw: po
   };
+}
+
+function hoverText(c) {
+  if (fill.type === 'photodiode') {
+    return `${c.ref} · ${c.nets.sc} / ${c.nets.sd}${c.led ? ` · ${c.ledRef} at corner` : ''}`;
+  }
+  const n = c.nets;
+  return `${n.colA}/${n.colB} · ${n.rowA}/${n.rowB} · ${n.gnd}`;
 }
 
 function cellToPx(c) {
@@ -618,66 +720,102 @@ function cellToPx(c) {
 function drawCells() {
   if (!fill) return;
   const k = pxPerMm();
-  const { pitch, pad } = fill.params;
-  const hp = (pitch * k) / 2;
-  const hs = (pad * k) / 2;
+  const { px, py } = fill.params;
 
   fill.cells.forEach((c) => {
     const { x, y } = cellToPx(c);
 
-    // Pitch box (routing keep-out between cells).
+    // Pitch box.
     ctx.save();
-    ctx.strokeStyle = COLORS.cellBox;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.strokeRect(x - hp, y - hp, hp * 2, hp * 2);
+    ctx.strokeStyle = c === hoverCell ? COLORS.hover : COLORS.cellBox;
+    ctx.lineWidth = c === hoverCell ? 2 : 1;
+    ctx.setLineDash(c === hoverCell ? [] : [3, 3]);
+    ctx.strokeRect(x - (px * k) / 2, y - (py * k) / 2, px * k, py * k);
     ctx.restore();
 
-    // Sensing area as four comb quadrants, like the single cell:
-    // top/bottom = row electrodes (horizontal fingers),
-    // left/right = column electrodes (vertical fingers).
-    const tl = { x: x - hs, y: y - hs };
-    const tr = { x: x + hs, y: y - hs };
-    const br = { x: x + hs, y: y + hs };
-    const bl = { x: x - hs, y: y + hs };
-    const ctr = { x, y };
-    const quads = [
-      [tl, tr, COLORS.rowElec, 'h'],
-      [br, bl, COLORS.rowElec, 'h'],
-      [bl, tl, COLORS.colElec, 'v'],
-      [tr, br, COLORS.colElec, 'v']
-    ];
+    if (fill.type === 'photodiode') drawPhotodiode(c, x, y, k);
+    else drawCapacitive(c, x, y, k);
+  });
+}
 
-    quads.forEach(([a, b, color, dir]) => {
-      ctx.save();
+// Parts at their real offsets from the sensor (from the template).
+function drawPhotodiode(c, x, y, k) {
+  const fp = Object.fromEntries(window.PHOTODIODE_TEMPLATE.footprints.map((f) => [f.role, f]));
+  const box = (dx, dy, w, h, fillStyle, stroke) => {
+    ctx.fillStyle = fillStyle;
+    ctx.fillRect(x + (dx - w / 2) * k, y + (dy - h / 2) * k, w * k, h * k);
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + (dx - w / 2) * k, y + (dy - h / 2) * k, w * k, h * k);
+    }
+  };
+
+  ctx.save();
+  // TCS34725 body (2.0 x 2.4 mm) with its photodiode window.
+  box(0, 0, 2.0, 2.4, 'rgba(96, 165, 250, 0.22)', 'rgba(147, 197, 253, 0.9)');
+  box(0, -0.2, 0.7, 0.7, 'rgba(147, 197, 253, 0.55)');
+  // Decoupling cap.
+  if (fp.C) box(fp.C.dx, fp.C.dy, 0.6, 0.3, 'rgba(203, 213, 225, 0.75)');
+  if (c.led) {
+    if (fp.R) box(fp.R.dx, fp.R.dy, 0.3, 0.6, 'rgba(203, 213, 225, 0.75)');
+    if (fp.LED) {
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.95)';
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.lineTo(ctr.x, ctr.y);
-      ctx.closePath();
-      ctx.fillStyle = color.replace('0.85', '0.12');
+      ctx.arc(x + (fp.LED.dx + 0.4) * k, y + (fp.LED.dy + 0.4) * k, Math.max(0.45 * k, 2), 0, Math.PI * 2);
       ctx.fill();
-      ctx.clip();
+    }
+  }
+  ctx.restore();
+}
 
-      // Fingers every ~0.6 mm, but never denser than 3 px on screen.
-      const step = Math.max(0.6 * k, 3);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(0.2 * k, 0.75);
-      ctx.beginPath();
-      for (let t = -hs; t <= hs; t += step) {
-        if (dir === 'h') { ctx.moveTo(x - hs, y + t); ctx.lineTo(x + hs, y + t); }
-        else { ctx.moveTo(x + t, y - hs); ctx.lineTo(x + t, y + hs); }
-      }
-      ctx.stroke();
-      ctx.restore();
-    });
+function drawCapacitive(c, x, y, k) {
+  const hs = (fill.params.pad * k) / 2;
 
+  // Sensing area as four comb quadrants, like the single cell:
+  // top/bottom = row electrodes (horizontal fingers),
+  // left/right = column electrodes (vertical fingers).
+  const tl = { x: x - hs, y: y - hs };
+  const tr = { x: x + hs, y: y - hs };
+  const br = { x: x + hs, y: y + hs };
+  const bl = { x: x - hs, y: y + hs };
+  const ctr = { x, y };
+  const quads = [
+    [tl, tr, COLORS.rowElec, 'h'],
+    [br, bl, COLORS.rowElec, 'h'],
+    [bl, tl, COLORS.colElec, 'v'],
+    [tr, br, COLORS.colElec, 'v']
+  ];
+
+  quads.forEach(([a, b, color, dir]) => {
     ctx.save();
-    ctx.strokeStyle = c === hoverCell ? COLORS.hover : 'rgba(226, 232, 240, 0.55)';
-    ctx.lineWidth = c === hoverCell ? 2 : 1;
-    ctx.strokeRect(x - hs, y - hs, hs * 2, hs * 2);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineTo(ctr.x, ctr.y);
+    ctx.closePath();
+    ctx.fillStyle = color.replace('0.85', '0.12');
+    ctx.fill();
+    ctx.clip();
+
+    // Fingers every ~0.6 mm, but never denser than 3 px on screen.
+    const step = Math.max(0.6 * k, 3);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(0.2 * k, 0.75);
+    ctx.beginPath();
+    for (let t = -hs; t <= hs; t += step) {
+      if (dir === 'h') { ctx.moveTo(x - hs, y + t); ctx.lineTo(x + hs, y + t); }
+      else { ctx.moveTo(x + t, y - hs); ctx.lineTo(x + t, y + hs); }
+    }
+    ctx.stroke();
     ctx.restore();
   });
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - hs, y - hs, hs * 2, hs * 2);
+  ctx.restore();
 }
 
 function drawScaleBar() {
@@ -702,10 +840,12 @@ function drawScaleBar() {
 function updateHover(pt) {
   let found = null;
   if (fill) {
-    const hs = (fill.params.pad * pxPerMm()) / 2;
+    const k = pxPerMm();
+    const hx = (fill.params.px * k) / 2;
+    const hy = (fill.params.py * k) / 2;
     found = fill.cells.find((c) => {
       const q = cellToPx(c);
-      return Math.abs(pt.x - q.x) <= hs && Math.abs(pt.y - q.y) <= hs;
+      return Math.abs(pt.x - q.x) <= hx && Math.abs(pt.y - q.y) <= hy;
     }) || null;
   }
   if (found !== hoverCell) {
@@ -726,6 +866,12 @@ function download(name, text, type) {
 function exportKicad() {
   if (!fill || !fill.cells.length) return;
   try {
+    if (fill.type === 'photodiode') {
+      download('sensor_fill.kicad_pcb',
+        window.generatePhotodiodePcb(fill, window.PHOTODIODE_TEMPLATE), 'text/plain');
+      statusText.textContent = 'Exported sensor_fill.kicad_pcb (KiCad 10 format)';
+      return;
+    }
     const pcb = window.generateKicadPcb(fill, window.CELL_TEMPLATE);
     download('sensor_fill.kicad_pcb', pcb, 'text/plain');
     // The project file carries the 0.1 mm design rules; keep it next to the board.
@@ -736,6 +882,43 @@ function exportKicad() {
   }
 }
 
+function renderPinout() {
+  if (!fill || !fill.cells.length) {
+    pinoutPanel.hidden = true;
+    return;
+  }
+  pinoutPanel.hidden = false;
+
+  const esc = (t) => String(t).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  const problems = [];
+
+  pinoutBody.innerHTML = fill.pinout.tables.map((t) => {
+    if (t.overflow.length) problems.push(`${t.title}: ${t.overflow.length} net(s) don't fit`);
+    const rows = t.pins.map((p) =>
+      `<tr><td>${esc(p.pin)}</td><td class="${p.net ? '' : 'nc'}">${p.net ? esc(p.net) : 'NC'}</td></tr>`).join('');
+    const over = t.overflow.length
+      ? `<tr><td colspan="2" class="warn">No pin for: ${t.overflow.map(esc).join(', ')}</td></tr>` : '';
+    const part = t.ref ? ` · ${esc(t.ref)} · ${esc(t.footprint)}` : '';
+    return `<table>
+      <caption>${esc(t.title)}${part} · ${t.used}/${t.pins.length} ${t.ref ? 'pins' : 'lines'}</caption>
+      <tr><th>${t.ref ? 'Pin' : '#'}</th><th>Net</th></tr>${rows}${over}</table>`;
+  }).join('');
+
+  pinoutSummary.textContent = problems.length
+    ? `⚠ ${problems.join(' · ')}`
+    : fill.pinout.tables.map((t) => `${t.used} ${t.ref ? `${t.title.toLowerCase()} pins` : 'lines'}`).join(' + ') + ' used';
+}
+
+pinoutCsvBtn.addEventListener('click', () => {
+  if (!fill || !fill.pinout) return;
+  const lines = ['board,ref,footprint,pin,net'];
+  fill.pinout.tables.forEach((t) => {
+    t.pins.forEach((p) => lines.push(`${t.key},${t.ref || ''},"${t.footprint || ''}",${p.pin},${p.net || 'NC'}`));
+    t.overflow.forEach((n) => lines.push(`${t.key},${t.ref || ''},"${t.footprint || ''}",NONE,${n}`));
+  });
+  download('sensor_fill_pinout.csv', lines.join('\n') + '\n', 'text/csv');
+});
+
 function exportFill() {
   if (!fill || !fill.cells.length) return;
 
@@ -743,28 +926,34 @@ function exportFill() {
   const data = {
     units: 'mm',
     note: 'Coordinates are relative to the outline bounding box top-left, y down (KiCad convention).',
-    pitch: fill.params.pitch,
-    pad: fill.params.pad,
+    cellType: fill.type,
+    pitchX: fill.params.px,
+    pitchY: fill.params.py,
     margin: fill.params.margin,
     rows: fill.rowCount,
     cols: fill.colCount,
     channels: fill.channels,
-    groundScheme: fill.groundScheme,
-    groundNets: fill.groundCount,
-    splitLines: fill.splitLines,
+    pinout: fill.pinout.tables,
     outline: fill.poly.map((v) => [r(v.x), r(v.y)]),
-    cells: fill.cells.map((c) => ({
-      row: c.row,
-      col: c.col,
-      x: r(c.x),
-      y: r(c.y),
-      nets: c.nets
-    }))
+    cells: fill.cells.map((c) => {
+      const out = { row: c.row, col: c.col, x: r(c.x), y: r(c.y), nets: c.nets };
+      if (fill.type === 'photodiode') {
+        out.ref = c.ref;
+        out.led = c.led ? c.ledRef : null;
+      }
+      return out;
+    })
   };
+  if (fill.type === 'capacitive') {
+    data.groundScheme = fill.groundScheme;
+    data.groundNets = fill.groundCount;
+    data.splitLines = fill.splitLines;
+  }
 
   download('sensor_fill.json', JSON.stringify(data, null, 2), 'application/json');
 }
 
+updateCellTypeUI();
 const observer = new ResizeObserver(resizeCanvas);
 observer.observe(canvasPanel);
 resizeCanvas();
