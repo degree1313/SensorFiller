@@ -869,7 +869,10 @@ function exportKicad() {
     if (fill.type === 'photodiode') {
       download('sensor_fill.kicad_pcb',
         window.generatePhotodiodePcb(fill, window.PHOTODIODE_TEMPLATE), 'text/plain');
-      statusText.textContent = 'Exported sensor_fill.kicad_pcb (KiCad 10 format)';
+      // Same 0.1 mm rules as the capacitive board: the lab's photodiode boards
+      // have 0.18 mm pad gaps and 0.1-0.125 mm via gaps (mentor: keep them).
+      setTimeout(() => download('sensor_fill.kicad_pro', window.generateKicadPro('sensor_fill'), 'application/json'), 300);
+      statusText.textContent = 'Exported sensor_fill.kicad_pcb + sensor_fill.kicad_pro (KiCad 10 format)';
       return;
     }
     const pcb = window.generateKicadPcb(fill, window.CELL_TEMPLATE);

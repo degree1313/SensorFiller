@@ -71,6 +71,11 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
   unit with refs renumbered and nets assigned, the LED-R trace, GND pour on
   In1.Cu, 3.3V pour on In2.Cu, and power vias with short F.Cu traces so
   every 3.3V/GND pad reaches its pour. Everything else is ratsnest.
+  A `sensor_fill.kicad_pro` with 0.1 mm clearance rules (the same file as
+  the capacitive export, `generateKicadPro` in `kicad.js`) is saved next to
+  it. Mentor's decision: keep the lab's spacing (0.18 mm pads, 0.1-0.125 mm
+  vias). KiCad only reads the `.kicad_pro` if its name matches the
+  `.kicad_pcb`, so rename if the browser adds "(5)" to one of them.
 - Power vias: the unit file has none, so the extractor takes them from
   `4b4TCS.kicad_pcb`. That board was routed by hand and differs a little
   per sensor, so for each power pad (U.1, U.3, C.1, C.2, R.1) the extractor
@@ -80,22 +85,48 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
 - Pinout panel lists numbered readout lines, not connector pins: the 4x4
   board has no connector.
 
+### Readout: no mux, multi-bit banging (mentor, 2026-11-18)
+
+The lab's current design is `LuxTac_4x4.kicad_pcb` (from John; in Aaron's
+Downloads, to be copied into this folder). "Try to follow that." It is a
+0.2 mm polyimide flex, same stackup as `4b4TCS`:
+
+- Head: the same 16-sensor array as `4b4TCS`, at the same positions.
+- Neck: 8.3 mm wide, about 67 mm long, carrying all 32 SC/SD lines (B.Cu and
+  In2.Cu), power (In1.Cu) and `/NMOS Cntrl`.
+- Mux paddle: two TCA9548A (U17, U18) plus 32 x 4.7k pull-ups.
+- Tail: 7.3 mm wide, ending in 12 lines at 0.5 mm spacing (3.3V x3, GND x3,
+  SCL0/SDA0, SCL1/SDA1, `/R` mux reset, `/NMOS Cntrl`).
+
+The mentor is removing the mux. The microcontroller will bit-bang all
+sensors at once ("multi-bit banging"), so each sensor's lines run straight
+down the tail, which makes routing simple. The tool's nets (own SC/SD per
+sensor) already fit this. Still to confirm with John or the mentor: shared
+SCL or one per sensor (17 vs 32 signal lines), whether the 4.7k pull-ups
+stay on the flex, and what the tail end plugs into.
+
 ## Cell type 2: capacitive (earlier work, still supported)
 
 Source file: `pads.kicad_pcb` (3 x 8 array). Works like the CoinFT paper
 (arXiv 2503.19225): two stacked boards, comb electrodes above, ground and
 shield below.
 
+`pads.kicad_pcb` also holds a 12 x 16 row/column pressure grid
+(`Sensor:Pressure_Row_*`, `Sensor:Pressure_Column_*`, nets `rows<n>`,
+`cols<n>`), OpenTac-style. The tool ignores it. Lab boards are small: 24
+capacitive cells here, 16 sensors on the photodiode 4x4.
+
 - Pitch 8 mm, sensing area 6.5 mm.
 - Upper board nets: `C<c>E1`, `C<c>E4` shared down a column; `R<r>E2`,
   `R<r>E3` shared along a row. Channels = 2 x rows + 2 x columns.
 - Lower board: ground per the Ground setting, plus shared shield `S` with an
   S pour on In2.Cu and Edge.Cuts slots between cells.
-- Ground schemes: individual (`G<n>` per cell, as on the source board),
-  diagonal bus (`G<r+c-1>`), common (`G`). Diagonal bus is an untested idea;
-  whether the readout tolerates it has not been checked with the lab.
+- Ground schemes: individual (`G<n>` per cell, as on the source board, and
+  the default), diagonal bus (`G<r+c-1>`), common (`G`). The lab uses
+  individual; diagonal bus and common were the tool's own ideas, untested.
 - Connectors: J1 Hirose FH28D 50-pin (upper), J2 28-pin FPC (lower, pins
-  25-28 are S). Nets that do not fit are listed as a warning. With individual
+  25-28 are S). On the source board J1 is full: 12 pressure columns +
+  16 pressure rows + 6 `C<c>E<n>` + 16 `R<r>E<n>`; J2 carries G1-G24 + 4 S. Nets that do not fit are listed as a warning. With individual
   grounds J2 holds 24 cells at most.
 - Export is KiCad 7 format (opens in KiCad 7 to 10) plus a `.kicad_pro`
   carrying 0.1 mm clearance rules, because the cell is drawn at 0.1 mm.
@@ -130,29 +161,32 @@ shield below.
     clearance error per cell: its 3.3V and GND vias are 0.1251 mm apart
     against the 0.2 mm default (same spacing on the lab's 4x4 board; ask
     mentor along with the pad gap below).
-  - The 0.18 mm pad errors below did not appear in the second report. Not
-    known why (Aaron may have changed a setting); check before relying on it.
+  - The 0.18 mm pad errors below are still there but were cut off by the
+    499 limit: all clearance errors share one list, and the ~585 via errors
+    filled it. The footprints did not change.
 - First DRC details:
   - 499 missing connections on 3.3V (list cut off at 499) plus "isolated
     copper fill" on both pours. Cause: `singleunit_corner.kicad_pcb` has no
     vias, so the export had none. Fixed by the power vias (see Cell type 1).
   - 468 clearance errors, each one the 0.18 mm gap between the two pads of
     one 0201 C or R, against KiCad's default 0.2 mm rule. Comes from the
-    footprint, not from stamping. The export ships no `.kicad_pro`; the right
-    clearance depends on the fab (ask mentor). Not yet checked whether
-    `4b4TCS.kicad_pcb` itself shows the same errors.
+    footprint, not from stamping. Since 2026-11-18 the export ships a
+    `.kicad_pro` with 0.1 mm rules, which should clear these and the via
+    gaps. Not yet re-run in KiCad.
   - 352 silkscreen warnings (labels over pads or each other): cosmetic.
   - 199 warnings that the `tcs` and `lled` libraries are not installed:
     harmless, the footprints are stored in the board.
 
 ## Open decisions (need Aaron's mentor)
 
-1. How the photodiode sensors connect to the readout. Options: I2C
-   multiplexers (e.g. TCA9548A), shared SCL with separate SDA lines, or
-   capping board size at what one connector carries.
-2. Which connector the photodiode board uses, and a flex tail off a chosen
-   outline edge.
-3. Capacitive ground scheme.
+1. Photodiode tail details (see "Readout" above): shared SCL or not,
+   pull-ups on the flex or not, what the tail plugs into.
+
+Answered:
+- Readout: no mux, multi-bit banging, follow `LuxTac_4x4` (2026-11-18).
+- Clearance: keep the lab's distances; exports carry 0.1 mm rules.
+- Capacitive ground: individual per cell (from `pads.kicad_pcb`).
+- Cable exit edge is Aaron's choice per outline, not a mentor question.
 
 ## Not done yet
 

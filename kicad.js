@@ -237,7 +237,9 @@
     // ---- connectors -------------------------------------------------------
     // Rebuilt from the pad geometry of pads.kicad_pcb, placed just below each
     // board's outline, centred. Move them (and add the flex tail) in KiCad.
-    const pinout = fill.pinout || buildPinout(fill, tpl);
+    // script.js keeps buildPinout's result in fill.pinout.raw (fill.pinout
+    // itself holds the tables for the pinout panel).
+    const pinout = (fill.pinout && fill.pinout.raw) || buildPinout(fill, tpl);
     const ys = fill.poly.map((v) => v.y);
     const below = Math.max(...ys) + 6;
     const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
@@ -287,7 +289,9 @@
 
   // Design rules matching the cell in pads.kicad_pcb, which is drawn at
   // 0.1 mm copper clearance (the KiCad default of 0.2 mm flags every comb).
-  // KiCad reads these from the .kicad_pro next to the .kicad_pcb.
+  // The photodiode export uses the same file: the lab's boards keep 0.1 mm
+  // to 0.18 mm gaps there too. KiCad reads these from the .kicad_pro next to
+  // the .kicad_pcb.
   function generateKicadPro(baseName) {
     const pro = {
       board: {
