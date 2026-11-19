@@ -721,26 +721,6 @@
       if (wires.fingers && wires.fingers.length) items.push('\t' + tailEndFootprint(wires.fingers, off, tail.dir));
     }
 
-    // Stiffener outlines for the flex maker, as on LuxTac_4x4: filled shapes
-    // on User.5, which the board header (from 4b4TCS) names
-    // "BottomStiffenerLayer_pib_0.2" (0.2 mm polyimide on the back). Not
-    // copper. One under the drawn outline (the sensor head; the bendable
-    // neck starts at the cable edge), and with a tail one under the fingers:
-    // full end-strip width, STIFFENER_END mm from the tail end (LuxTac's size).
-    const STIFFENER_END = 6.29;
-    const stiffener = (poly) => items.push(
-      `\t(gr_poly\n\t\t(pts\n\t\t\t${poly.map((p) => `(xy ${f(p.x + off.x)} ${f(p.y + off.y)})`).join(' ')}\n\t\t)\n` +
-      `\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type solid)\n\t\t)\n\t\t(fill yes)\n` +
-      `\t\t(layer "User.5")\n\t\t(uuid "${uuid()}")\n\t)`);
-    stiffener(fill.poly);
-    if (tail) {
-      const xEnd = tail.end;
-      const xIn = tail.end - tail.dir * STIFFENER_END;
-      const y0 = tail.yc - tail.endWidth / 2;
-      const y1 = tail.yc + tail.endWidth / 2;
-      stiffener([{ x: xEnd, y: y0 }, { x: xIn, y: y0 }, { x: xIn, y: y1 }, { x: xEnd, y: y1 }]);
-    }
-
     // Power pours, as on the 4x4 board: GND on In1, 3.3V on In2.
     const xy = pts.map((p) => `(xy ${f(p.x)} ${f(p.y)})`).join(' ');
     tpl.pours.forEach((pour) => {
