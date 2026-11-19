@@ -62,8 +62,13 @@ const COLORS = {
   colElec: 'rgba(96, 165, 250, 0.85)',   // C..E1 / C..E4 (column-shared)
   hover: '#f472b6',
   cable: '#fb923c',
-  wireSc: '#a78bfa', // SC wires (In2.Cu)
-  wireSd: '#34d399'  // SD wires (B.Cu)
+  wire: {
+    sc: '#a78bfa',    // SC wires (In2.Cu)
+    sd: '#34d399',    // SD wires (B.Cu)
+    power: '#f87171', // 3.3V / GND at the tail end (F.Cu)
+    nmos: '#fbbf24'   // LED control (In1.Cu)
+  },
+  finger: '#e2e8f0'   // tail end fingers (J1)
 };
 
 function resizeCanvas() {
@@ -188,8 +193,18 @@ function drawCable() {
     ctx.save();
     ctx.lineWidth = Math.max(0.6, 0.2 * k);
     ctx.lineJoin = 'round';
+    // Tail end fingers (J1), 3 mm long, drawn under the wires.
+    ctx.strokeStyle = COLORS.finger;
+    (fill.tail.wires.fingers || []).forEach((p) => {
+      const a = toPx({ x: p.x - 1.5, y: p.y });
+      const b = toPx({ x: p.x + 1.5, y: p.y });
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    });
     fill.tail.wires.tracks.forEach((t) => {
-      ctx.strokeStyle = t.kind === 'sc' ? COLORS.wireSc : COLORS.wireSd;
+      ctx.strokeStyle = COLORS.wire[t.kind] || COLORS.wire.sd;
       ctx.beginPath();
       t.pts.map(toPx).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.stroke();
@@ -355,7 +370,7 @@ function updateUI() {
   } else if (tail) {
     statusText.textContent =
       `Filled · tail on the ${tail.side}: neck ${tail.neckWidth.toFixed(1)} × ${tail.neckLength} mm, ` +
-      `end ${tail.endWidth.toFixed(1)} mm wide for ${tail.endLines} lines · ` + wireText(tail.wires);
+      `end ${tail.endWidth.toFixed(1)} mm wide · ` + wireText(tail.wires);
   } else if (fill && fill.cells.length === 0) {
     statusText.textContent = 'No cell fits inside this outline at the current pitch';
   } else if (fill && fill.splitLines && fill.splitLines.length) {
@@ -754,6 +769,8 @@ function buildFill(cells, p, origin, poly) {
   if (p.type === 'photodiode') {
     buildPhotodiode(result);
     result.tail = window.buildPhotodiodeTail(result, cableEdge, num(neckInput, 60));
+    // With a wired tail the pinout becomes the tail end connector J1.
+    if (result.tail && !result.tail.error) result.pinout = window.buildPhotodiodePinout(result);
   } else {
     buildCapacitive(result);
   }
@@ -845,11 +862,14 @@ function wireText(w) {
   if (!w) return '';
   if (w.note) return w.note;
   const total = w.wired.length + w.skipped.length;
-  if (!w.skipped.length) return `SC/SD wired for all ${total} sensors (tail end comes next)`;
+  const pins = w.fingers ? w.fingers.length : 0;
+  const led = !w.nmos ? '' : w.nmos.wired ? ` · LED control wired to ${w.nmos.leds} LEDs`
+    : w.nmos.why === 'no LEDs on this board' ? '' : ` · LED control not wired (${w.nmos.why})`;
+  if (!w.skipped.length) return `all ${total} sensors wired to the ${pins} tail fingers (J1)${led}`;
   const byWhy = new Map();
   w.skipped.forEach((s) => byWhy.set(s.why, [...(byWhy.get(s.why) || []), s.ref]));
   const list = (refs) => refs.slice(0, 6).join(', ') + (refs.length > 6 ? ` +${refs.length - 6}` : '');
-  return `SC/SD wired for ${w.wired.length} of ${total}; not wired: ` +
+  return `${w.wired.length} of ${total} sensors wired to the ${pins} tail fingers (J1)${led}; not wired: ` +
     [...byWhy].map(([why, refs]) => `${list(refs)} (${why})`).join('; ');
 }
 
@@ -1109,7 +1129,8 @@ function exportFill() {
       endLines: fill.tail.endLines,
       boardOutline: fill.tail.outline.map((v) => [r(v.x), r(v.y)]),
       wired: fill.tail.wires ? fill.tail.wires.wired : [],
-      notWired: fill.tail.wires ? fill.tail.wires.skipped : []
+      notWired: fill.tail.wires ? fill.tail.wires.skipped : [],
+      ledControl: fill.tail.wires ? fill.tail.wires.nmos : null
     };
   }
   if (fill.type === 'capacitive') {

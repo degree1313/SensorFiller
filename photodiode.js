@@ -32,10 +32,75 @@
     return s === '-0' ? '0' : s;
   };
 
-  // Readout lines: shared nets first, then each sensor's I2C pair.
-  // No connector part yet, so these are numbered lines, not connector pins.
+  // Tail end connector J1: one F.Cu finger per line, 0.5 mm apart, as on
+  // LuxTac_4x4. LuxTac opens the solder mask over all fingers at once; here
+  // each finger has its own opening, because KiCad flags one shared opening
+  // as a solder mask bridge between nets. Pin 1 is the top finger.
+  const TAIL_END = { length: 3, width: 0.3, pitch: 0.5 };
+
+  function tailEndName(n) {
+    return `SensorFiller:Tail_End_1x${String(n).padStart(2, '0')}_P0.5mm`;
+  }
+
+  // dir: +1 when the tail runs to the right (the neck is on the fingers' left).
+  function tailEndFootprint(fingers, off, dir) {
+    const cx = fingers[0].x + off.x;
+    const cy = (fingers[0].y + fingers[fingers.length - 1].y) / 2 + off.y;
+    const h = ((fingers.length - 1) * TAIL_END.pitch) / 2 + TAIL_END.width / 2;
+    const L2 = TAIL_END.length / 2;
+    // Labels go on the neck side of the fingers, upright along them: the
+    // strip has only 1 mm beside the outer fingers.
+    const lx = -dir * (L2 + 1.2);
+    const prop = (name, value, y, layer, hide, size) =>
+      `\t\t(property "${name}" "${value}"\n\t\t\t(at ${f(name === 'Reference' ? lx : 0)} ${f(y)} ${name === 'Reference' ? 90 : 0})\n\t\t\t(layer "${layer}")\n` +
+      (hide ? '\t\t\t(hide yes)\n' : '') +
+      `\t\t\t(uuid "${uuid()}")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size ${size} ${size})\n` +
+      `\t\t\t\t\t(thickness 0.1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n`;
+    const rect = (x0, y0, x1, y1, layer, filled) =>
+      `\t\t(fp_rect\n\t\t\t(start ${f(x0)} ${f(y0)})\n\t\t\t(end ${f(x1)} ${f(y1)})\n` +
+      `\t\t\t(stroke\n\t\t\t\t(width ${filled ? 0 : 0.05})\n\t\t\t\t(type solid)\n\t\t\t)\n` +
+      `\t\t\t(fill ${filled ? 'yes' : 'no'})\n\t\t\t(layer "${layer}")\n\t\t\t(uuid "${uuid()}")\n\t\t)\n`;
+    const pads = fingers.map((p) =>
+      `\t\t(pad "${p.pin}" smd rect\n\t\t\t(at 0 ${f(p.y + off.y - cy)})\n` +
+      `\t\t\t(size ${TAIL_END.length} ${TAIL_END.width})\n\t\t\t(layers "F.Cu" "F.Mask" "F.Paste")\n` +
+      `\t\t\t(net "${p.net}")\n\t\t\t(pintype "passive")\n\t\t\t(uuid "${uuid()}")\n\t\t)\n`).join('');
+    return `(footprint "${tailEndName(fingers.length)}"\n\t\t(layer "F.Cu")\n\t\t(uuid "${uuid()}")\n` +
+      `\t\t(at ${f(cx)} ${f(cy)})\n` +
+      '\t\t(descr "Tail end fingers, 0.5 mm pitch, as on LuxTac_4x4 (made by SensorFiller)")\n' +
+      prop('Reference', 'J1', 0, 'F.SilkS', false, 0.8) +
+      prop('Value', `Tail end ${fingers.length} lines`, h + 0.6, 'F.Fab', true, 0.5) +
+      prop('Datasheet', '', 0, 'F.Fab', true, 1) +
+      prop('Description', 'Flex tail contact fingers', 0, 'F.Fab', true, 1) +
+      '\t\t(attr smd)\n' +
+      rect(-L2 - 0.3, -h - 0.4, L2 + 0.3, h + 0.4, 'F.CrtYd', false) +
+      pads +
+      '\t\t(embedded_fonts no)\n\t)';
+  }
+
+  // Pinout. With a cable edge, the tail end connector J1 (pin 1 at the top);
+  // nets that didn't get a wire are listed as not on the tail. Without one,
+  // numbered readout lines: shared nets first, then each sensor's I2C pair.
   function buildPhotodiodePinout(fill) {
     const tpl = window.PHOTODIODE_TEMPLATE;
+    const wires = fill.tail && !fill.tail.error && fill.tail.wires;
+    if (wires && wires.fingers && wires.fingers.length) {
+      const pins = wires.fingers.map((p) => ({ pin: String(p.pin), net: p.net }));
+      const onTail = new Set(pins.map((p) => p.net));
+      const overflow = [];
+      fill.cells.forEach((c) => [c.nets.sc, c.nets.sd].forEach((n) => { if (!onTail.has(n)) overflow.push(n); }));
+      if (fill.ledCount && !onTail.has('/NMOS Cntrl')) overflow.push('/NMOS Cntrl');
+      return {
+        tables: [{
+          key: 'tail',
+          title: 'Tail end',
+          ref: 'J1',
+          footprint: tailEndName(pins.length),
+          pins,
+          used: pins.length,
+          overflow
+        }]
+      };
+    }
     const pins = tpl.shared.map((net) => ({ net }));
     fill.cells.forEach((c) => pins.push({ net: c.nets.sc }, { net: c.nets.sd }));
     pins.forEach((p, i) => { p.pin = String(i + 1); });
@@ -184,29 +249,48 @@
       dir: out,
       yc,
       neckStart: x1,
-      neckEnd: x2
+      neckEnd: x2,
+      flareEnd: x3,
+      end: x4
     };
     result.wires = routePhotodiodeWires(fill, result, tpl);
     return result;
   }
 
-  // ---- SC/SD wires from the sensors into the neck, after LuxTac_4x4 ----------
+  // ---- Wires from the sensors to the tail end, after LuxTac_4x4 ------------
   //
-  // Each sensor has a short F.Cu stub from its SC and SD pads to a via
+  // Head: each sensor has a short F.Cu stub from its SC and SD pads to a via
   // (tpl.signal, copied from LuxTac). From the via the wire drops straight
   // down into the via-free strip under its sensor row and runs along the row
   // to the cable side: SC on In2.Cu, SD on B.Cu, 0.2 mm wide, 0.3 mm apart.
   // The sensor nearest the cable takes the top lane of the strip, the next one
   // the lane below, and so on, so no two wires on a layer cross. Past the
   // sensors every wire bends 45 degrees into its neck lane; the neck lanes
-  // keep the same top-to-bottom order (row 1 first). Wires end where the neck
-  // ends; the tail end comes in step 3.
+  // keep the same top-to-bottom order (row 1 first).
+  //
+  // Tail end: like LuxTac, a row of F.Cu fingers (J1) 0.5 mm apart:
+  // 3 x 3.3V, 3 x GND, then SC/SD for each wired sensor in neck order, then
+  // the LED control line. In the flare each wire spreads out to its finger's
+  // line, a via takes it up to F.Cu (vias in two staggered columns), and a
+  // short F.Cu trace reaches the finger. Power fingers get a via down to
+  // their pour.
+  //
+  // LED control (/NMOS Cntrl): a via under each LED's control pad, joined
+  // along each LED row on In1.Cu (in the strip, which In1 doesn't otherwise
+  // use), the rows joined by a line down the cable side, then one line along
+  // the middle of the neck to the last finger.
   const WIRE = {
     width: 0.2,
     pitch: 0.3,         // centre-to-centre, so 0.1 mm gaps (the .kicad_pro rule)
     clearance: 0.1,
     edgeClearance: 0.3, // min_copper_edge_clearance in generateKicadPro
-    layers: { sc: 'In2.Cu', sd: 'B.Cu' }
+    layers: { sc: 'In2.Cu', sd: 'B.Cu', nmos: 'In1.Cu' },
+    power: ['3.3V', '3.3V', '3.3V', 'GND', 'GND', 'GND'],
+    fingerLength: 3,    // LuxTac: 3 x 0.3 mm fingers, 0.405 mm from the end
+    fingerWidth: 0.3,
+    fingerInset: 0.405,
+    viaInset: 1.0,      // first via column, from the start of the end strip
+    viaStep: 0.8        // second via column (neighbouring lines alternate)
   };
 
   function viaRadius(tpl) {
@@ -214,12 +298,16 @@
     return m ? parseFloat(m[1]) / 2 : 0.3;
   }
 
-  // All vias of one cell, relative to its sensor: power and signal. Without
+  // All vias of one cell, relative to its sensor, with their nets. Without
   // a cell the R via is included too (it only exists where the cell has an LED).
   function cellVias(tpl, cell) {
     return [...(tpl.power || []), ...(tpl.signal || [])]
       .filter((p) => !cell || cell.led || !p.pad.startsWith('R.'))
-      .map((p) => ({ x: p.via[0], y: p.via[1] }));
+      .map((p) => ({
+        x: p.via[0],
+        y: p.via[1],
+        net: !cell ? p.net : p.net === 'SC' ? cell.nets.sc : p.net === 'SD' ? cell.nets.sd : p.net
+      }));
   }
 
   // Lane offsets (below the sensor centre) in the strip between this row's
@@ -253,16 +341,67 @@
     return Math.min(pointSegDist(a, c, d), pointSegDist(b, c, d), pointSegDist(c, a, b), pointSegDist(d, a, b));
   }
 
+  // 45 degree slants for a bus of wires that converges: wire i runs at
+  // yFrom[i], bends, and continues at yTo[i] (yTo 0.3 mm apart, same order).
+  // Returns, per wire, the u (distance along the direction of travel) where
+  // it leaves yFrom; no slant starts before U0. Wires moving down bend from
+  // the innermost one outwards, each outer wire later, so parallel slants
+  // stay 0.3 mm apart; wires moving up mirror this.
+  function slantStarts(yFrom, yTo, U0) {
+    const diag = WIRE.pitch * Math.SQRT2;
+    const start = yFrom.map(() => U0);
+    const down = [];
+    const up = [];
+    yFrom.forEach((y, i) => {
+      if (yTo[i] > y + 1e-9) down.push(i);
+      else if (yTo[i] < y - 1e-9) up.push(i);
+    });
+    const chain = (idx, sign, innerStart) => {
+      // idx: innermost first. Diagonal: y*sign = u + c.
+      let prev = null;
+      idx.forEach((i, n) => {
+        const y = yFrom[i] * sign;
+        let c = y - (n === 0 ? innerStart : U0);
+        if (prev !== null) c = Math.min(c, prev - diag);
+        start[i] = y - c;
+        prev = c;
+      });
+    };
+    const innerDown = down.length ? down[down.length - 1] : null;
+    chain(down.slice().reverse(), 1, U0);
+    if (up.length) {
+      const innerUp = up[0];
+      let st = U0;
+      if (innerDown !== null) {
+        // Keep the two innermost slants apart where they meet.
+        const endDown = start[innerDown] + (yTo[innerDown] - yFrom[innerDown]);
+        st = Math.max(U0, endDown + 0.13 - (yFrom[innerUp] - yTo[innerUp]));
+      }
+      chain(up, -1, st);
+    }
+    return start;
+  }
+
   function routePhotodiodeWires(fill, tail, tpl) {
     if (!tpl.signal || tpl.signal.length < 2) {
-      return { tracks: [], wired: [], skipped: [], lanes: 0, note: 'photodiode_template.js has no SC/SD stubs (rerun the extractor with LuxTac_4x4.kicad_pcb)' };
+      return {
+        tracks: [], vias: [], fingers: [], wired: [], skipped: [], lanes: 0,
+        note: 'photodiode_template.js has no SC/SD stubs (rerun the extractor with LuxTac_4x4.kicad_pcb)'
+      };
     }
     const s = tail.dir;               // +1: cable on the right, -1: on the left
     const u = (x) => s * x;           // distance towards the cable
+    const X = (uu) => s * uu;         // back to x
     const stub = Object.fromEntries(tpl.signal.map((p) => [p.net.toLowerCase(), p]));
     const lanes = laneOffsets(tpl);
+    const vr = viaRadius(tpl);
     const U0 = Math.max(...fill.cells.map((c) => u(c.x))) + tpl.pitchX / 2; // past every sensor
-    const diag = WIRE.pitch * Math.SQRT2; // spacing of parallel 45 degree wires
+    const clean = (pts) => pts.filter((p, k) => k === 0 || Math.hypot(p.x - pts[k - 1].x, p.y - pts[k - 1].y) > 1e-6);
+
+    // Tail end positions (u): via columns and the finger centres.
+    const uA = u(tail.flareEnd) + WIRE.viaInset;
+    const uB = uA + WIRE.viaStep;
+    const uFinger = u(tail.end) - WIRE.fingerInset - WIRE.fingerLength / 2;
 
     // Rank of each sensor in its row, nearest the cable first.
     const rows = new Map();
@@ -280,88 +419,135 @@
       }
     });
 
-    // Fixed copper the wires must clear: every via on the board.
-    const vr = viaRadius(tpl);
-    const vias = [];
-    fill.cells.forEach((c) => cellVias(tpl, c).forEach((v) => vias.push({ x: c.x + v.x, y: c.y + v.y, cell: c })));
+    // LEDs: control pad, the via under it (just below the strip) and the
+    // In1 line along the LED row (middle of the strip).
+    const leds = fill.cells.filter((c) => c.led).map((c) => ({
+      cell: c,
+      pad: { x: c.x + tpl.nmosPad[0], y: c.y + tpl.nmosPad[1] },
+      via: { x: c.x + tpl.nmosPad[0], y: c.y + lanes[lanes.length - 1] + vr + WIRE.clearance + WIRE.width / 2 + 0.01 },
+      chainY: c.y + lanes[Math.floor(lanes.length / 2)]
+    }));
+    let nmosWhy = !leds.length ? 'no LEDs on this board' : !tpl.nmosPad ? 'template has no LED pad' : null;
+
+    // Fixed copper the wires must clear: every via in the sensor area.
+    const cellViaList = [];
+    fill.cells.forEach((c) => cellVias(tpl, c).forEach((v) =>
+      cellViaList.push({ x: c.x + v.x, y: c.y + v.y, net: v.net })));
     const outline = tail.outline;
 
-    const build = (cells) => {
+    const build = (cells, withNmos) => {
       // Bus order: rows top to bottom, then lane order inside the row.
       const bus = cells.slice().sort((a, b) => a.gy - b.gy || rank.get(a) - rank.get(b));
       const M = bus.length;
       const yh = bus.map((c) => c.y + lanes[rank.get(c)]);
       const yn = bus.map((_, j) => tail.yc + (j - (M - 1) / 2) * WIRE.pitch);
 
-      // 45 degree bend for each wire, as the u where it leaves its row lane.
-      // Wires moving down (above the neck centre) bend from the innermost one
-      // outwards; each outer wire bends later so parallel slants stay 0.3 mm
-      // apart. Wires moving up mirror this.
-      const start = new Array(M).fill(U0);
-      const down = [];
-      const up = [];
-      bus.forEach((_, i) => {
-        if (yn[i] > yh[i] + 1e-9) down.push(i);
-        else if (yn[i] < yh[i] - 1e-9) up.push(i);
-      });
-      const chain = (idx, sign, innerStart) => {
-        // idx: innermost first. Diagonal: y*sign = u + c.
-        let prev = null;
-        idx.forEach((i, n) => {
-          const y = yh[i] * sign;
-          let c = y - (n === 0 ? innerStart : U0);
-          if (prev !== null) c = Math.min(c, prev - diag);
-          start[i] = y - c;
-          prev = c;
-        });
-      };
-      const innerDown = down.length ? down[down.length - 1] : null;
-      chain(down.slice().reverse(), 1, U0);
-      if (up.length) {
-        const innerUp = up[0];
-        let st = U0;
-        if (innerDown !== null) {
-          // Keep the two innermost slants apart where they meet the neck.
-          const endDown = start[innerDown] + (yn[innerDown] - yh[innerDown]);
-          st = Math.max(U0, endDown + 0.13 - (yh[innerUp] - yn[innerUp]));
-        }
-        chain(up, -1, st);
-      }
+      // Finger lines, top to bottom.
+      const nets = [...WIRE.power];
+      bus.forEach((c) => nets.push(c.nets.sc, c.nets.sd));
+      if (withNmos) nets.push('/NMOS Cntrl');
+      const L = nets.length;
+      const yf = (p) => tail.yc + (p - (L - 1) / 2) * 0.5;
+      const col = (p) => (p % 2 === 0 ? uA : uB);
 
-      const uEnd = u(tail.neckEnd);
       const tracks = [];
-      bus.forEach((c, i) => {
-        ['sc', 'sd'].forEach((kind) => {
+      const vias = [];
+      const fingers = nets.map((net, p) => ({ pin: p + 1, net, x: X(uFinger), y: yf(p) }));
+      const endOf = (p, owner) => {
+        // Via on line p and the F.Cu trace from it to the finger.
+        const v = { x: X(col(p)), y: yf(p) };
+        vias.push({ ...v, net: nets[p] });
+        tracks.push({ ...owner, net: nets[p], layer: 'F.Cu', pts: [v, { x: X(uFinger), y: yf(p) }] });
+        return v;
+      };
+      WIRE.power.forEach((_, p) => endOf(p, { kind: 'power', fixed: true }));
+
+      // Head slants (towards the neck) and end slants (out to the finger lines,
+      // worked out backwards from the via columns so they converge too).
+      const headStart = slantStarts(yh, yn, U0);
+      const endLines = { sc: bus.map((_, j) => 6 + 2 * j), sd: bus.map((_, j) => 7 + 2 * j) };
+      ['sc', 'sd'].forEach((kind) => {
+        const back = slantStarts(endLines[kind].map(yf), yn, -(uA - 0.6));
+        bus.forEach((c, i) => {
+          const p = endLines[kind][i];
           const v = { x: c.x + stub[kind].via[0], y: c.y + stub[kind].via[1] };
-          const d = Math.abs(yn[i] - yh[i]);
-          const pts = [v, { x: v.x, y: yh[i] }, { x: s * start[i], y: yh[i] },
-            { x: s * (start[i] + d), y: yn[i] }, { x: s * uEnd, y: yn[i] }];
-          const clean = pts.filter((p, k) => k === 0 || Math.hypot(p.x - pts[k - 1].x, p.y - pts[k - 1].y) > 1e-6);
-          tracks.push({ cell: c, kind, net: c.nets[kind], layer: WIRE.layers[kind], pts: clean });
+          const dHead = Math.abs(yn[i] - yh[i]);
+          const dEnd = Math.abs(yf(p) - yn[i]);
+          const owner = { cell: c, kind };
+          const end = endOf(p, owner);
+          tracks.push({
+            ...owner,
+            net: c.nets[kind],
+            layer: WIRE.layers[kind],
+            pts: clean([v, { x: v.x, y: yh[i] }, { x: X(headStart[i]), y: yh[i] },
+              { x: X(headStart[i] + dHead), y: yn[i] }, { x: X(-(back[i] + dEnd)), y: yn[i] },
+              { x: X(-back[i]), y: yf(p) }, end])
+          });
         });
       });
-      return tracks;
+
+      if (withNmos) {
+        const owner = { kind: 'nmos', nmos: true };
+        const net = '/NMOS Cntrl';
+        const uSpine = U0 + 0.5;
+        const byRow = new Map();
+        leds.forEach((l) => {
+          if (!byRow.has(l.cell.gy)) byRow.set(l.cell.gy, []);
+          byRow.get(l.cell.gy).push(l);
+          vias.push({ ...l.via, net });
+          tracks.push({ ...owner, net, layer: 'F.Cu', pts: [l.pad, l.via], stub: true });
+          tracks.push({ ...owner, net, layer: WIRE.layers.nmos, pts: [l.via, { x: l.via.x, y: l.chainY }] });
+        });
+        const ys = [tail.yc];
+        byRow.forEach((ls) => {
+          const far = ls.reduce((a, b) => (u(a.via.x) < u(b.via.x) ? a : b));
+          tracks.push({ ...owner, net, layer: WIRE.layers.nmos, pts: [{ x: far.via.x, y: far.chainY }, { x: X(uSpine), y: far.chainY }] });
+          ys.push(far.chainY);
+        });
+        tracks.push({ ...owner, net, layer: WIRE.layers.nmos, pts: [{ x: X(uSpine), y: Math.min(...ys) }, { x: X(uSpine), y: Math.max(...ys) }] });
+        // Along the neck centre, then down to the last line before the vias.
+        const p = L - 1;
+        const D = yf(p) - tail.yc;
+        const uSlant = Math.min(u(tail.neckEnd) - tail.neckWidth / 2 + 1.0, uA - 0.6 - D);
+        const end = endOf(p, owner);
+        tracks.push({
+          ...owner, net, layer: WIRE.layers.nmos,
+          pts: clean([{ x: X(uSpine), y: tail.yc }, { x: X(uSlant), y: tail.yc }, { x: X(uSlant + D), y: yf(p) }, end])
+        });
+      }
+      return { tracks, vias, fingers };
     };
 
     // Check the wires against each other, the vias and the board edge. A
-    // sensor whose wire doesn't fit is left as ratsnest and the bus rebuilt.
-    const problem = (tracks) => {
+    // sensor whose wire doesn't fit is left as ratsnest and everything is
+    // rebuilt; if the LED control line doesn't fit, it is left out.
+    const problem = ({ tracks, vias }) => {
+      const tol = 1e-6;
+      const blame = (t, why) => (t.nmos ? { nmos: true, why } : { cell: t.cell, why });
       const segs = [];
       tracks.forEach((t) => t.pts.slice(1).forEach((b, k) => segs.push({ t, a: t.pts[k], b })));
-      const tol = 1e-6;
+      const allVias = [...cellViaList, ...vias];
+      // Wires must keep heading towards the tail end after their drop (the
+      // neck must be long enough for both sets of bends).
+      for (const t of tracks) {
+        if (t.fixed || t.stub || t.layer === 'F.Cu') continue;
+        for (let k = 2; k < t.pts.length; k++) {
+          if (u(t.pts[k].x) < u(t.pts[k - 1].x) - tol) return blame(t, 'the neck is too short for its bends');
+        }
+      }
       for (const sg of segs) {
-        for (const v of vias) {
-          const own = v.cell === sg.t.cell && Math.hypot(v.x - sg.t.pts[0].x, v.y - sg.t.pts[0].y) < 1e-6;
-          if (!own && pointSegDist(v, sg.a, sg.b) < vr + WIRE.clearance + WIRE.width / 2 - tol) {
-            return { cell: sg.t.cell, why: 'its wire would run into a via' };
+        if (sg.t.stub || sg.t.fixed) continue; // fixed pattern, checked by DRC
+        for (const v of allVias) {
+          if (v.net !== sg.t.net && pointSegDist(v, sg.a, sg.b) < vr + WIRE.clearance + WIRE.width / 2 - tol) {
+            return blame(sg.t, 'its wire would run into a via');
           }
         }
-        if (!inside(sg.a, outline) || !inside(sg.b, outline)) return { cell: sg.t.cell, why: 'no room inside the board outline' };
+        if (!inside(sg.a, outline) || !inside(sg.b, outline)) return blame(sg.t, 'no room inside the board outline');
         for (let k = 0; k < outline.length; k++) {
           const e1 = outline[k];
           const e2 = outline[(k + 1) % outline.length];
           if (segDist(sg.a, sg.b, e1, e2) < WIRE.edgeClearance + WIRE.width / 2 - tol) {
-            return { cell: sg.t.cell, why: 'too close to the board edge (try a bigger Margin)' };
+            return blame(sg.t, 'too close to the board edge (try a bigger Margin)');
           }
         }
       }
@@ -369,29 +555,37 @@
         for (let j = i + 1; j < segs.length; j++) {
           const p = segs[i];
           const q = segs[j];
-          if (p.t === q.t || p.t.layer !== q.t.layer || p.t.cell === q.t.cell && p.t.kind === q.t.kind) continue;
+          if (p.t.layer !== q.t.layer || p.t.net === q.t.net || p.t.fixed && q.t.fixed) continue;
           if (segDist(p.a, p.b, q.a, q.b) < WIRE.pitch - tol) {
-            const far = rank.get(p.t.cell) >= rank.get(q.t.cell) ? p.t.cell : q.t.cell;
-            return { cell: far, why: 'no room for its wire next to the others' };
+            const why = 'no room for its wire next to the others';
+            if (p.t.nmos || q.t.nmos) return { nmos: true, why };
+            if (p.t.fixed) return blame(q.t, why);
+            if (q.t.fixed) return blame(p.t, why);
+            const far = rank.get(p.t.cell) >= rank.get(q.t.cell) ? p.t : q.t;
+            return blame(far, why);
           }
         }
       }
       return null;
     };
 
-    let tracks = [];
+    let result;
     for (;;) {
       const cells = fill.cells.filter((c) => !skipped.has(c));
-      tracks = build(cells);
-      const bad = problem(tracks);
+      result = build(cells, !nmosWhy);
+      const bad = problem(result);
       if (!bad) break;
-      skipped.set(bad.cell, bad.why);
+      if (bad.nmos) nmosWhy = bad.why;
+      else skipped.set(bad.cell, bad.why);
     }
 
     return {
-      tracks: tracks.map(({ net, layer, pts, kind }) => ({ net, layer, kind, pts })),
+      tracks: result.tracks.map(({ net, layer, pts, kind }) => ({ net, layer, kind, pts })),
+      vias: result.vias,
+      fingers: result.fingers,
       wired: fill.cells.filter((c) => !skipped.has(c)).map((c) => c.ref),
       skipped: [...skipped].map(([c, why]) => ({ ref: c.ref, why })),
+      nmos: nmosWhy ? { wired: false, why: nmosWhy } : { wired: true, leds: leds.length },
       lanes: lanes.length
     };
   }
@@ -400,7 +594,9 @@
     if (!fill || !fill.cells.length) throw new Error('Nothing to export: fill the outline first.');
     if (!tpl) throw new Error('photodiode_template.js is missing.');
 
-    const off = PAGE_OFFSET;
+    // Keep the whole board (a left-hand tail too) at positive coordinates.
+    const minX = Math.min(...(fill.tail && !fill.tail.error ? fill.tail.outline : fill.poly).map((v) => v.x));
+    const off = { x: PAGE_OFFSET.x - Math.min(0, minX), y: PAGE_OFFSET.y };
     const items = [];
     const fp = Object.fromEntries(tpl.footprints.map((t) => [t.role, t]));
 
@@ -438,23 +634,39 @@
     // pours, as drawn on the 4x4 board. Neighbouring cells share some of these
     // (the R trace ends on the next sensor's 3.3V via), so each via or trace
     // is written once.
-    const placed = new Set();
-    // Match positions to 0.01 mm: neighbouring cells reach the same via from
-    // two sides, and their float positions can differ in the 4th decimal.
-    const key = (...v) => v.map((n) => Math.round(n * 100)).join(',');
+    // Positions match within 0.01 mm: neighbouring cells reach the same via
+    // from two sides, and their float positions can differ in the 4th
+    // decimal. (Rounding to a 0.01 mm key failed when a position sat right on
+    // a rounding boundary, so each lookup checks the neighbouring grid cells.)
+    const placed = new Map(); // grid key -> [{ kind, net, pts }]
+    const near = (p, q) => Math.abs(p.x - q.x) < 0.01 && Math.abs(p.y - q.y) < 0.01;
+    const seen = (kind, net, pts) => {
+      const gx = Math.round(pts[0].x * 100);
+      const gy = Math.round(pts[0].y * 100);
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          const hit = (placed.get(`${gx + i},${gy + j}`) || []).some((e) => e.kind === kind && e.net === net &&
+            pts.length === e.pts.length &&
+            (pts.every((p, k) => near(p, e.pts[k])) || pts.every((p, k) => near(p, e.pts[pts.length - 1 - k]))));
+          if (hit) return true;
+        }
+      }
+      // Store under every endpoint so a reversed segment is found too.
+      pts.forEach((p) => {
+        const k = `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
+        placed.set(k, [...(placed.get(k) || []), { kind, net, pts }]);
+      });
+      return false;
+    };
     const via = (p, net) => {
-      const k = `v${net}${key(p.x, p.y)}`;
-      if (placed.has(k)) return;
-      placed.add(k);
+      if (seen('v', net, [p])) return;
       items.push('\t' + tpl.via
         .replace('{{AT}}', `(at ${f(p.x)} ${f(p.y)})`)
         .replace('{{NET}}', net)
         .replace('{{UUID}}', uuid()));
     };
     const powerSegment = (a, b, w, net) => {
-      const k = `s${net}${[key(a.x, a.y), key(b.x, b.y)].sort().join('|')}`;
-      if (placed.has(k)) return;
-      placed.add(k);
+      if (seen('s', net, [a, b])) return;
       segment(a, b, w, 'F.Cu', net);
     };
     const power = (at, part) => (tpl.power || []).forEach((p) => {
@@ -501,10 +713,12 @@
       }
     });
 
-    // SC/SD wires from the vias along the rows and down the neck.
+    // Wires from the sensors to the tail end, their vias, and the fingers.
     if (wires) {
       wires.tracks.forEach((t) => t.pts.slice(1).forEach((b, k) => segment(
         { x: t.pts[k].x + off.x, y: t.pts[k].y + off.y }, { x: b.x + off.x, y: b.y + off.y }, 0.2, t.layer, t.net)));
+      (wires.vias || []).forEach((v) => via({ x: v.x + off.x, y: v.y + off.y }, v.net));
+      if (wires.fingers && wires.fingers.length) items.push('\t' + tailEndFootprint(wires.fingers, off, tail.dir));
     }
 
     // Power pours, as on the 4x4 board: GND on In1, 3.3V on In2.
@@ -520,7 +734,8 @@
     // Note on the drawing so it's clear what this file is.
     const tailNote = tail
       ? ` · tail ${tail.side}, neck ${f(tail.neckWidth)} x ${f(tail.neckLength)} mm` +
-        (wires ? ` · SC/SD wired for ${wires.wired.length} of ${fill.cells.length} sensors (tail end not yet)` : '')
+        (wires ? ` · SC/SD wired for ${wires.wired.length} of ${fill.cells.length} sensors to J1` +
+          ` · LED control ${wires.nmos && wires.nmos.wired ? 'wired' : 'not wired'}` : '')
       : '';
     items.push(
       `\t(gr_text "SensorFiller · ${fill.cells.length} TCS34725 cells · ${fill.ledCount} LEDs${tailNote}"\n` +

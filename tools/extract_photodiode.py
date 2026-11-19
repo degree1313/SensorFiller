@@ -313,6 +313,9 @@ def main():
         "pours": pours,
         "power": power,
         "signal": signal,
+        # LED pad on /NMOS Cntrl, relative to U (the LED sits at the corner).
+        "nmosPad": next([round(x - ux, 4), round(y - uy, 4)]
+                        for _, _, _, x, y, _, _ in power_pads(parse_sexpr(unit), ("/NMOS Cntrl",))),
         "via": via,
     }
     out_path.write_text(

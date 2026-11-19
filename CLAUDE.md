@@ -81,10 +81,13 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
   per sensor, so for each power pad (U.1, U.3, C.1, C.2, R.1) the extractor
   follows F.Cu traces to the first via and keeps the path used most often.
   The R.1 trace ends on the right-hand sensor's 3.3V via; duplicates are
-  written once (positions matched to 0.01 mm; matching to 0.0001 mm let
-  float error through and KiCad flagged "holes co-located").
-- Pinout panel lists numbered readout lines, not connector pins: the 4x4
-  board has no connector.
+  written once (positions matched within 0.01 mm by distance; matching to
+  0.0001 mm let float error through and KiCad flagged "holes co-located",
+  and rounding to a 0.01 mm key failed for positions on a rounding
+  boundary).
+- Pinout panel: without a cable edge, numbered readout lines (the 4x4 board
+  has no connector). With a cable edge, the tail end connector J1 with real
+  pin numbers; nets that got no wire show as "No pin for".
 - Tail (step 1 of 3, 2026-11-18): "Cable edge" button, then click an
   outline edge. Left or right edges only (within 30 degrees of upright),
   because the wires will run along the sensor rows. `buildPhotodiodeTail`
@@ -111,8 +114,7 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
   - From each via the wire drops straight down to its lane, runs along the
     row past the last sensor, then bends 45 degrees into its neck lane
     (0.3 mm pitch, centred, row 1 at the top). Outer wires bend later so
-    parallel slants stay 0.3 mm apart. Wires stop at the neck end; step 3
-    takes them to the tail end.
+    parallel slants stay 0.3 mm apart (`slantStarts`).
   - Every wire is checked against the others, all vias and the board edge
     (0.3 mm copper-to-edge, the `.kicad_pro` rule). A sensor that fails is
     left as ratsnest (no stub either) and listed in the status line with the
@@ -120,17 +122,44 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
   - The bottom row's lanes sit below its cells, so the taper starts that
     much lower. They need Margin of about 0.7 mm: with Margin 0 only one
     bottom-row sensor of a 4x4 gets wires.
+- Tail end (step 3 of 3, 2026-11-19), also in `routePhotodiodeWires`:
+  - J1 (`SensorFiller:Tail_End_1x<n>_P0.5mm`, made by `tailEndFootprint`):
+    F.Cu fingers 3 x 0.3 mm, 0.5 mm apart, 0.405 mm from the tail end, as on
+    LuxTac. Pin 1 is the top finger. Each finger has its own solder-mask
+    opening; LuxTac uses one opening over all fingers, but KiCad flags that
+    as a solder mask bridge between nets.
+  - Pin order: 3.3V x 3, GND x 3, then SC/SD of each wired sensor in neck
+    order (row 1 first, nearest the cable first within a row), then
+    `/NMOS Cntrl`. With the cable on the left this is U1, U2, ... in order;
+    on the right each row runs backwards. Not numeric order, because
+    numeric order would make the wires cross; the pinout table gives the
+    mapping.
+  - In the flare each wire slants out to its finger's line (worked out
+    backwards from the vias, so the same converging-bus rule applies), a
+    via takes it to F.Cu (two staggered via columns 0.8 mm apart, 1 mm into
+    the end strip), and a short F.Cu trace runs to the finger. Neighbouring
+    lines pass a via at exactly the 0.1 mm clearance; DRC passes.
+  - Power fingers: F.Cu trace to a via, which meets the In2 (3.3V) or In1
+    (GND) pour.
+  - LED control: a via 0.51 mm below the lowest lane under each LED's control
+    pad (pad at (+2.2075, +2.558) from the sensor, `nmosPad` in the
+    template), F.Cu stub pad to via, In1.Cu stub up to a line along the LED
+    row in the middle of the strip, the rows joined by a vertical line
+    0.5 mm past the sensors on the cable side, then along the neck centre
+    on In1 and down to the last finger. In1 is the GND pour; the cuts leave
+    it connected (no isolated copper in DRC). If the line can't be placed,
+    it is left as ratsnest and the status line says why.
+  - The board is shifted so a left-hand tail stays at positive coordinates.
 
 ### Tail and routing plan (agreed 2026-11-18)
 
 1. Done: duplicate-via fix, cable-edge picker, tail outline.
-2. Done (2026-11-19): SC/SD stubs from LuxTac and row/neck wires (see the
-   photodiode section above).
-3. Next: vias up to F.Cu at the tail end, lines 0.5 mm apart in the order
-   3.3V, GND, SC1, SD1, ..., LED control; LED control chained on In1.Cu;
-   pinout numbered to match the tail end.
+2. Done (2026-11-19): SC/SD stubs from LuxTac and row/neck wires.
+3. Done (2026-11-19): tail end fingers J1, vias to F.Cu, power fingers,
+   LED control chain on In1, pinout from J1.
 Defaults until John/mentor answer: own SCL per sensor, no pull-ups on the
-flex, 0.5 mm end spacing.
+flex, 0.5 mm end spacing, finger tail end like LuxTac (what it plugs into
+is still open).
 
 ### Readout: no mux, multi-bit banging (mentor, 2026-11-18)
 
@@ -200,13 +229,16 @@ capacitive cells here, 16 sensors on the photodiode 4x4.
   photodiode export with the 0.1 mm `.kicad_pro` had 0 clearance errors
   (279 without it). 4x4 with tail, left and right: no errors except the 8
   unrouted LED-control links.
-- SC/SD wires (2026-11-19), DRC with kicad-cli on 4x4 left and right,
-  4x4 at Margin 0 and 0.7, 5x3, 7x3 (cable right) and 5x8: no clearance,
-  short or pour errors, no isolated 3.3V copper on In2.Cu. Remaining items
-  are expected: `track_dangling` at each wire's neck end (step 3),
-  unconnected `/NMOS Cntrl`, silkscreen labels over pads, missing
-  `tcs`/`lled` libraries. UI checked in headless Edge, no page errors.
-  Not yet opened in KiCad by Aaron.
+- Full tail wiring (2026-11-19), DRC with kicad-cli on 4x4 (Margin 0.7,
+  cable left and right), 4x4 at Margin 0, 5x3, 7x3 (cable right), 5x8,
+  3x1 (no LEDs) and 12x10: no errors, no unconnected items, no dangling
+  tracks or vias, no isolated pour copper. Only cosmetic warnings remain:
+  the lab footprints' labels over pads or each other, and the missing
+  `tcs`/`lled` libraries. Unwired sensors (too deep in their row, or no
+  room at the edge) have no stub, so their nets show nothing in KiCad;
+  the pinout lists them. A 120-sensor board routes in well under a second.
+  UI checked in headless Edge: status line, pinout table and CSV show J1,
+  no page errors. Not yet opened in KiCad by Aaron.
 
 ## What has NOT been verified
 
@@ -252,8 +284,9 @@ Answered:
 
 ## Not done yet
 
-- Routing. Nothing routes cell-to-cell links or escape traces. An earlier
-  session started on a flex tail plus Freerouting autoroute for the capacitive
+- Capacitive routing. Nothing routes its cell-to-cell links or escape
+  traces (the photodiode board is wired, see Cell type 1). An earlier
+  session started on a flex tail plus Freerouting autoroute for that
   board, but that code was never delivered and is lost. The approach was:
   split the two-board file by the gap between outlines, lock the stamped cell
   copper, export Specctra DSN from pcbnew, run `freerouting.jar` headless
