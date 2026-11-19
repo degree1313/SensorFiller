@@ -115,6 +115,48 @@ def extract(board, col, row):
         ]
         return out_s, out_v, rel
 
+    def links(cx, cy, roles):
+        """Straight segments joining this cell to its right and lower neighbours.
+
+        In pads.kicad_pcb every link between neighbouring cells is one straight
+        segment that starts inside this cell and ends inside the neighbour
+        (rows on In1, columns on In2 and F.Cu). `a` is relative to this cell,
+        `b` relative to the neighbour. Each is checked against the matching
+        segment arriving from the left / upper neighbour, so the same link
+        repeats along the row or column.
+        """
+        def rel(p, ox=0.0, oy=0.0):
+            return [round(p[0] - cx - ox, 5), round(p[1] - cy - oy, 5)]
+
+        def inside(p):
+            return abs(p[0] - cx) <= h and abs(p[1] - cy) <= h
+
+        out = {"right": [], "down": []}
+        for s in segs:
+            if s["net"] not in roles:
+                continue
+            ins = [p for p in (s["a"], s["b"]) if inside(p)]
+            outs = [p for p in (s["a"], s["b"]) if not inside(p)]
+            if len(ins) != 1:
+                continue
+            o = outs[0]
+            if o[0] - cx > h and abs(o[1] - cy) <= h:
+                d, off = "right", (PITCH, 0.0)
+            elif o[1] - cy > h and abs(o[0] - cx) <= h:
+                d, off = "down", (0.0, PITCH)
+            else:
+                continue  # arrives from the left / upper neighbour
+            link = {"role": roles[s["net"]], "layer": s["layer"], "w": s["w"],
+                    "a": rel(ins[0]), "b": rel(o, *off)}
+            # The same link arriving from the other side must end at `b`.
+            back = [t for t in segs if t["net"] == s["net"] and t["layer"] == s["layer"]
+                    and any(abs(q[0] - cx - link["b"][0]) < 0.05 and abs(q[1] - cy - link["b"][1]) < 0.05
+                            for q in (t["a"], t["b"]))
+                    and sum(inside(q) for q in (t["a"], t["b"])) == 1]
+            link["checked"] = bool(back)
+            out[d].append(link)
+        return out
+
     ux = UPPER_ORIGIN[0] + PITCH * col
     uy = UPPER_ORIGIN[1] + PITCH * row
     lx = LOWER_ORIGIN[0] + PITCH * col
@@ -129,6 +171,7 @@ def extract(board, col, row):
     lower_roles = {f"G{g}": "gnd", "S": "shield"}
 
     us, uv, _ = take(ux, uy, upper_roles)
+    ulinks = links(ux, uy, upper_roles)
     ls, lv, lrel = take(lx, ly, lower_roles)
 
     # Lower-board cutouts around the cell (Edge.Cuts slots on the pitch lines).
@@ -146,7 +189,7 @@ def extract(board, col, row):
         "connectors": extract_connectors(board),
         "pitch": PITCH,
         "pad": PAD,
-        "upper": {"segments": us, "vias": uv},
+        "upper": {"segments": us, "vias": uv, "links": ulinks},
         "lower": {"segments": ls, "vias": lv, "slots": slots},
     }
 
@@ -199,7 +242,8 @@ def main():
         encoding="utf-8")
     print(f"{args.out}: upper {len(tpl['upper']['segments'])} segs / {len(tpl['upper']['vias'])} vias, "
           f"lower {len(tpl['lower']['segments'])} segs / {len(tpl['lower']['vias'])} vias / "
-          f"{len(tpl['lower']['slots'])} slots, connectors: "
+          f"{len(tpl['lower']['slots'])} slots, links right "
+          f"{len(tpl['upper']['links']['right'])} / down {len(tpl['upper']['links']['down'])}, connectors: "
           + ", ".join(f"{k}={v['footprint']} ({len(v['pads'])} pins)" for k, v in tpl["connectors"].items()))
 
 

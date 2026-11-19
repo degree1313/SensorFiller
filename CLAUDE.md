@@ -231,17 +231,63 @@ capacitive cells here, 16 sensors on the photodiode 4x4.
 ### Capacitive wiring plan (agreed 2026-11-19), from `pads.kicad_pcb`
 
 1. Done: tails and connectors (above).
-2. Next: upper board. `pads.kicad_pcb` joins row nets cell to cell on In1
-   and column nets on In2 or In1; each row leaves on the right, each column
-   over the top edge, and all 22 lines run on F.Cu into the tail. Plan:
-   extract the cell-to-cell link copper from `pads.kicad_pcb`, stamp it where
-   the neighbour exists, run escapes to the cable side (columns via the
-   nearer top or bottom edge), renumber J1 so lines don't cross.
-3. Then: lower board. Each cell's own `G<n>` runs along the gap between rows
+2. Done (2026-11-19): upper board, see "Upper board wiring" below.
+3. Next: lower board. Each cell's own `G<n>` runs along the gap between rows
    (In1/In2, about 3 per gap) to the cable side, then down a B.Cu bus along
    the edge into the tail to J2, with S. Warn when a row is too long or J2
    is full; renumber J2.
 The pressure grid (`rows<n>`, `cols<n>`) stays out; its J1 pins stay empty.
+
+### Upper board wiring (capacitive step 2)
+
+How `pads.kicad_pcb` is built (studied 2026-11-19): each cell has four comb
+triangles. Top and bottom are the row electrodes (`R<r>E2`, `R<r>E3`
+interleaved), left and right the column electrodes (`C<c>E1`, `C<c>E4`).
+So each electrode is two pieces per cell. Neighbouring cells are joined by
+single straight segments: per row, two In1 lines per row electrode (one
+chains the top pieces, one the bottom pieces); per column, one line each
+side per column electrode (`E1` on In2, `E4` on F.Cu). Pieces are joined
+only at the row/column ends. The board is hand-routed: edge cells and the
+ends differ a little, so only the interior links are copied.
+
+- Extractor: `links(...)` in `tools/extract_template.py` takes the segments
+  crossing from the template cell to its right and lower neighbour and
+  stores them as `upper.links.right/down` (`a` in this cell, `b` in the
+  neighbour; each checked against its partner from the other side). The
+  rest of the template is unchanged.
+- `stampUpperLinks` (kicad.js) adds every link whose neighbour exists, with
+  or without a cable edge.
+- `routeCapacitiveUpper` (with a cable edge):
+  - Rows: one row electrode is closed by a short In1 line 4 mm past the
+    cable-side cell and leaves from it; the other is closed 4 mm past the
+    far-end cell and leaves along its line that misses the first closure
+    (rowB closes at the cable end, rowA at the far end, chosen from the
+    link positions). Two In1 lines per row reach the cable side.
+  - Columns: both electrodes closed below the bottom cell (In2 at +4.0 mm,
+    F.Cu at +4.6 mm from its centre); both leave upwards from the top cell
+    along their cable-side line to a lane above the cells (first lane
+    4.2 mm above the top row's centre, 1 mm per column, nearest the cable
+    lowest), then along it to the cable side. The other line is carried up
+    to the top of the top cell too: comb ends there join it only through
+    the link from above.
+  - All lines bend 45 degrees (`slantStarts`, now shared in `tail.js`) onto
+    the y of their J1 finger, take a via near the tail end (In1/In2 lines;
+    two via columns 0.8 mm apart, template via 0.55 mm) and run on F.Cu to
+    the finger. J1 is renumbered to the wiring (`upperPinout`); unwired
+    nets show as "No pin for".
+  - Every new wire is checked against the other wires, the links, all vias
+    and the board edge; a row or column that fails is left as ratsnest and
+    named in the status line.
+- Room needed: about 0.5 mm Margin at the far end for the row closures,
+  about 1 mm below the bottom row for the column closures, and above the
+  top row 0.6 mm + 1 mm per column (3 columns: Margin 3 works; 4 columns
+  needs a bit more). With Margin 0 nothing on the upper board is wired.
+- Verified 2026-11-19 with kicad-cli DRC on 3x8 (cable right and left),
+  4x3 and 2x2: every `R`/`C` net connected, no clearance errors on them.
+  Left: the known lower-cell clearance errors, the lower board's unrouted
+  G/S (step 3), and "track dangling" on the comb finger tips, which
+  `pads.kicad_pcb` itself also shows. Photodiode exports unchanged
+  (byte-identical). Not yet opened in KiCad by Aaron.
 
 ## What has been verified
 
@@ -318,9 +364,8 @@ Answered:
 
 ## Not done yet
 
-- Capacitive wiring (steps 2 and 3 of the plan in Cell type 2). The tails
-  and connectors exist; nothing routes the cell-to-cell links or the wires
-  to J1/J2 yet. An earlier
+- Capacitive lower board wiring (step 3 of the plan in Cell type 2): the
+  lower board's G/S wires to J2. The upper board is wired. An earlier
   session started on a flex tail plus Freerouting autoroute for that
   board, but that code was never delivered and is lost. The approach was:
   split the two-board file by the gap between outlines, lock the stamped cell

@@ -68,7 +68,12 @@ const COLORS = {
     power: '#f87171', // 3.3V / GND at the tail end (F.Cu)
     nmos: '#fbbf24'   // LED control (In1.Cu)
   },
-  finger: '#e2e8f0'   // tail end fingers (J1)
+  finger: '#e2e8f0',  // tail end fingers (J1)
+  layer: {            // capacitive wires, by copper layer
+    'F.Cu': '#f87171',
+    'In1.Cu': '#34d399',
+    'In2.Cu': '#a78bfa'
+  }
 };
 
 function resizeCanvas() {
@@ -207,7 +212,7 @@ function drawCable() {
       ctx.stroke();
     });
     fill.tail.wires.tracks.forEach((t) => {
-      ctx.strokeStyle = COLORS.wire[t.kind] || COLORS.wire.sd;
+      ctx.strokeStyle = COLORS.wire[t.kind] || COLORS.layer[t.layer] || COLORS.wire.sd;
       ctx.beginPath();
       t.pts.map(toPx).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.stroke();
@@ -373,8 +378,8 @@ function updateUI() {
   } else if (tail && tail.lower) {
     statusText.textContent =
       `Filled · tails on the ${tail.side}: upper neck ${tail.neckWidth.toFixed(1)} mm to J1, ` +
-      `lower neck ${tail.lower.neckWidth.toFixed(1)} mm to J2, ${tail.neckLength} mm long ` +
-      '(wires come in the next steps)';
+      `lower neck ${tail.lower.neckWidth.toFixed(1)} mm to J2, ${tail.neckLength} mm long · ` +
+      upperWireText(tail.wires) + ' · lower board wires come next';
   } else if (tail) {
     statusText.textContent =
       `Filled · tail on the ${tail.side}: neck ${tail.neckWidth.toFixed(1)} × ${tail.neckLength} mm, ` +
@@ -782,6 +787,11 @@ function buildFill(cells, p, origin, poly) {
     buildCapacitive(result);
     // One tail per board (upper, and lower in .lower), ending in J1 / J2.
     result.tail = window.buildCapacitiveTails(result, window.CELL_TEMPLATE, cableEdge, num(neckInput, 60));
+    // With the upper board wired, J1's pins follow the wires.
+    if (result.tail && result.tail.upperPinout) {
+      result.pinout.raw = { ...result.pinout.raw, upper: result.tail.upperPinout };
+      result.pinout.tables = capacitiveTables(result.pinout.raw);
+    }
   }
   return result;
 }
@@ -858,12 +868,23 @@ function buildCapacitive(f) {
   f.channelText = `${f.channels} (+${f.groundCount} G, 1 S)`;
 
   const po = window.buildPinout(f, window.CELL_TEMPLATE);
-  f.pinout = {
-    tables: [['upper', 'Upper board'], ['lower', 'Lower board']]
-      .filter(([key]) => po[key])
-      .map(([key, label]) => ({ key, title: label, ...po[key] })),
-    raw: po
-  };
+  f.pinout = { tables: capacitiveTables(po), raw: po };
+}
+
+// Short summary of the upper-board wiring for the status line.
+function upperWireText(w) {
+  if (!w) return '';
+  if (w.note) return w.note;
+  const lines = w.pins.length;
+  if (!w.skipped.length) return `upper board wired: ${lines} lines to J1`;
+  return `upper board: ${lines} lines to J1; not wired: ` +
+    w.skipped.map((s) => `${s.what} (${s.why})`).join('; ');
+}
+
+function capacitiveTables(po) {
+  return [['upper', 'Upper board'], ['lower', 'Lower board']]
+    .filter(([key]) => po[key])
+    .map(([key, label]) => ({ key, title: label, ...po[key] }));
 }
 
 // Short summary of the SC/SD wiring for the status line.

@@ -266,46 +266,8 @@
     return Math.min(pointSegDist(a, c, d), pointSegDist(b, c, d), pointSegDist(c, a, b), pointSegDist(d, a, b));
   }
 
-  // 45 degree slants for a bus of wires that converges: wire i runs at
-  // yFrom[i], bends, and continues at yTo[i] (yTo 0.3 mm apart, same order).
-  // Returns, per wire, the u (distance along the direction of travel) where
-  // it leaves yFrom; no slant starts before U0. Wires moving down bend from
-  // the innermost one outwards, each outer wire later, so parallel slants
-  // stay 0.3 mm apart; wires moving up mirror this.
-  function slantStarts(yFrom, yTo, U0) {
-    const diag = WIRE.pitch * Math.SQRT2;
-    const start = yFrom.map(() => U0);
-    const down = [];
-    const up = [];
-    yFrom.forEach((y, i) => {
-      if (yTo[i] > y + 1e-9) down.push(i);
-      else if (yTo[i] < y - 1e-9) up.push(i);
-    });
-    const chain = (idx, sign, innerStart) => {
-      // idx: innermost first. Diagonal: y*sign = u + c.
-      let prev = null;
-      idx.forEach((i, n) => {
-        const y = yFrom[i] * sign;
-        let c = y - (n === 0 ? innerStart : U0);
-        if (prev !== null) c = Math.min(c, prev - diag);
-        start[i] = y - c;
-        prev = c;
-      });
-    };
-    const innerDown = down.length ? down[down.length - 1] : null;
-    chain(down.slice().reverse(), 1, U0);
-    if (up.length) {
-      const innerUp = up[0];
-      let st = U0;
-      if (innerDown !== null) {
-        // Keep the two innermost slants apart where they meet.
-        const endDown = start[innerDown] + (yTo[innerDown] - yFrom[innerDown]);
-        st = Math.max(U0, endDown + 0.13 - (yFrom[innerUp] - yTo[innerUp]));
-      }
-      chain(up, -1, st);
-    }
-    return start;
-  }
+  // 45 degree slants for a converging bus: window.slantStarts in tail.js.
+  const slantStarts = (yFrom, yTo, U0) => window.slantStarts(yFrom, yTo, U0, WIRE.pitch);
 
   function routePhotodiodeWires(fill, tail, tpl) {
     if (!tpl.signal || tpl.signal.length < 2) {
