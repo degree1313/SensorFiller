@@ -29,8 +29,16 @@ const fillStat = document.getElementById('fillStat');
 const cellCount = document.getElementById('cellCount');
 const gridSize = document.getElementById('gridSize');
 const channelCount = document.getElementById('channelCount');
+const cableBtn = document.getElementById('cableBtn');
+const neckInput = document.getElementById('neckInput');
+const neckLabel = document.getElementById('neckLabel');
 
 let vertices = [];
+// Cable edge: index of the outline edge (vertex i to i+1) the tail leaves
+// from, or null. pickingEdge is true while waiting for the user to click it.
+let cableEdge = null;
+let pickingEdge = false;
+let hoverEdge = null;
 let pointer = null;
 let closed = false;
 let dpr = 1;
@@ -52,7 +60,10 @@ const COLORS = {
   cellBox: 'rgba(148, 163, 184, 0.35)',
   rowElec: 'rgba(251, 191, 36, 0.85)',   // R..E2 / R..E3 (row-shared)
   colElec: 'rgba(96, 165, 250, 0.85)',   // C..E1 / C..E4 (column-shared)
-  hover: '#f472b6'
+  hover: '#f472b6',
+  cable: '#fb923c',
+  wireSc: '#a78bfa', // SC wires (In2.Cu)
+  wireSd: '#34d399'  // SD wires (B.Cu)
 };
 
 function resizeCanvas() {
@@ -137,6 +148,83 @@ function drawEdges() {
 
   tracePoints(vertices, closed);
   strokePath(COLORS.line, 2);
+}
+
+// Cable edge (orange), the edge under the cursor while picking, and the
+// tail outline the export will add.
+function drawCable() {
+  const n = vertices.length;
+  const edgeLine = (i, dash, lineWidth) => {
+    const a = vertices[i];
+    const b = vertices[(i + 1) % n];
+    ctx.save();
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = COLORS.cable;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  if (fill && fill.tail && !fill.tail.error) {
+    const k = pxPerMm();
+    const pts = fill.tail.tail.map((p) => ({ x: fill.origin.x + p.x * k, y: fill.origin.y + p.y * k }));
+    tracePoints(pts, true);
+    ctx.save();
+    ctx.fillStyle = 'rgba(251, 146, 60, 0.10)';
+    ctx.fill();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = COLORS.cable;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (fill && fill.tail && !fill.tail.error && fill.tail.wires) {
+    const k = pxPerMm();
+    const toPx = (p) => ({ x: fill.origin.x + p.x * k, y: fill.origin.y + p.y * k });
+    ctx.save();
+    ctx.lineWidth = Math.max(0.6, 0.2 * k);
+    ctx.lineJoin = 'round';
+    fill.tail.wires.tracks.forEach((t) => {
+      ctx.strokeStyle = t.kind === 'sc' ? COLORS.wireSc : COLORS.wireSd;
+      ctx.beginPath();
+      t.pts.map(toPx).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.stroke();
+    });
+    // Sensors left without wires get an orange ring.
+    const missing = new Set(fill.tail.wires.skipped.map((s) => s.ref));
+    ctx.strokeStyle = COLORS.cable;
+    ctx.lineWidth = 2;
+    fill.cells.forEach((c) => {
+      if (!missing.has(c.ref)) return;
+      const p = toPx(c);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(4, 1.2 * k), 0, 2 * Math.PI);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+  if (cableEdge != null && cableEdge < n) edgeLine(cableEdge, [], 4);
+  if (pickingEdge && hoverEdge != null) edgeLine(hoverEdge, [6, 5], 3);
+}
+
+// Index of the outline edge within 10 px of the point, or null.
+function nearestEdge(pt) {
+  let best = null;
+  let bestD = 10;
+  vertices.forEach((a, i) => {
+    const b = vertices[(i + 1) % vertices.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / L)) : 0;
+    const d = Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  return best;
 }
 
 function drawPreview() {
@@ -226,6 +314,7 @@ function render() {
 
   drawCells();
   drawEdges();
+  drawCable();
   drawPreview();
   drawVertices();
   drawScaleBar();
@@ -243,6 +332,8 @@ function updateUI() {
   fillBtn.disabled = n < 3;
   exportBtn.disabled = !fill || fill.cells.length === 0;
   kicadBtn.disabled = exportBtn.disabled;
+  cableBtn.disabled = !closed || cellType() !== 'photodiode';
+  cableBtn.classList.toggle('active', pickingEdge);
 
   fillStat.hidden = !fill;
   if (!fill || !fill.cells.length) pinoutPanel.hidden = true;
@@ -254,8 +345,17 @@ function updateUI() {
     channelCount.textContent = fill.cells.length ? fill.channelText : '—';
   }
 
-  if (hoverCell) {
+  const tail = fill && fill.tail;
+  if (pickingEdge) {
+    statusText.textContent = 'Click the outline edge where the cable should leave (left or right side) · Esc to cancel';
+  } else if (hoverCell) {
     statusText.textContent = `Cell r${hoverCell.row} c${hoverCell.col} · ${hoverText(hoverCell)}`;
+  } else if (tail && tail.error) {
+    statusText.textContent = `Cable edge: ${tail.error}`;
+  } else if (tail) {
+    statusText.textContent =
+      `Filled · tail on the ${tail.side}: neck ${tail.neckWidth.toFixed(1)} × ${tail.neckLength} mm, ` +
+      `end ${tail.endWidth.toFixed(1)} mm wide for ${tail.endLines} lines · ` + wireText(tail.wires);
   } else if (fill && fill.cells.length === 0) {
     statusText.textContent = 'No cell fits inside this outline at the current pitch';
   } else if (fill && fill.splitLines && fill.splitLines.length) {
@@ -300,6 +400,8 @@ function undo() {
 
   closed = false;
   vertices.pop();
+  cableEdge = null;
+  pickingEdge = false;
 
   pointer = vertices.length
     ? { ...vertices[vertices.length - 1] }
@@ -314,6 +416,9 @@ function clearDrawing() {
   closed = false;
   fill = null;
   hoverCell = null;
+  cableEdge = null;
+  pickingEdge = false;
+  hoverEdge = null;
   render();
 }
 
@@ -326,6 +431,11 @@ function finishDrawing() {
 }
 
 canvas.addEventListener('pointermove', (e) => {
+  if (closed && pickingEdge) {
+    hoverEdge = nearestEdge(getPoint(e));
+    render();
+    return;
+  }
   if (closed) {
     updateHover(getPoint(e));
     return;
@@ -341,6 +451,18 @@ canvas.addEventListener('pointerleave', () => {
 });
 
 canvas.addEventListener('pointerdown', (e) => {
+  if (e.button === 0 && closed && pickingEdge) {
+    e.preventDefault();
+    const i = nearestEdge(getPoint(e));
+    if (i == null) return;
+    // Clicking the current cable edge again removes it.
+    cableEdge = i === cableEdge ? null : i;
+    pickingEdge = false;
+    hoverEdge = null;
+    if (fill) runFill();
+    else render();
+    return;
+  }
   if (e.button !== 0 || closed) return;
 
   e.preventDefault();
@@ -374,6 +496,11 @@ fillBtn.addEventListener('click', () => {
 
 exportBtn.addEventListener('click', exportFill);
 kicadBtn.addEventListener('click', exportKicad);
+cableBtn.addEventListener('click', () => {
+  pickingEdge = !pickingEdge;
+  hoverEdge = null;
+  render();
+});
 
 // Zoom: rescale the drawn points so the outline keeps its size in mm.
 let lastScale = pxPerMm();
@@ -393,7 +520,7 @@ cellTypeSelect.addEventListener('change', () => {
 });
 
 // Re-run the fill live when a parameter changes.
-[marginInput, groundSelect].forEach((input) => {
+[marginInput, groundSelect, neckInput].forEach((input) => {
   input.addEventListener(input.tagName === 'SELECT' ? 'change' : 'input', () => {
     if (fill) runFill();
     else render();
@@ -409,6 +536,8 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === 'Escape') {
     pointer = null;
+    pickingEdge = false;
+    hoverEdge = null;
     render();
   }
 });
@@ -451,6 +580,9 @@ function updateCellTypeUI() {
     ? `Cell ${t.pitchX} × ${t.pitchY} mm · pad ${t.tpl.pad} mm`
     : `Cell ${t.pitchX} × ${t.pitchY} mm`;
   groundLabel.hidden = cellType() !== 'capacitive';
+  // The tail is photodiode-only for now.
+  neckLabel.hidden = cellType() !== 'photodiode';
+  if (cellType() !== 'photodiode') pickingEdge = false;
 }
 
 function num(input, fallback) {
@@ -619,8 +751,12 @@ function buildFill(cells, p, origin, poly) {
     colCount: gxs.length
   };
 
-  if (p.type === 'photodiode') buildPhotodiode(result);
-  else buildCapacitive(result);
+  if (p.type === 'photodiode') {
+    buildPhotodiode(result);
+    result.tail = window.buildPhotodiodeTail(result, cableEdge, num(neckInput, 60));
+  } else {
+    buildCapacitive(result);
+  }
   return result;
 }
 
@@ -704,9 +840,25 @@ function buildCapacitive(f) {
   };
 }
 
+// Short summary of the SC/SD wiring for the status line.
+function wireText(w) {
+  if (!w) return '';
+  if (w.note) return w.note;
+  const total = w.wired.length + w.skipped.length;
+  if (!w.skipped.length) return `SC/SD wired for all ${total} sensors (tail end comes next)`;
+  const byWhy = new Map();
+  w.skipped.forEach((s) => byWhy.set(s.why, [...(byWhy.get(s.why) || []), s.ref]));
+  const list = (refs) => refs.slice(0, 6).join(', ') + (refs.length > 6 ? ` +${refs.length - 6}` : '');
+  return `SC/SD wired for ${w.wired.length} of ${total}; not wired: ` +
+    [...byWhy].map(([why, refs]) => `${list(refs)} (${why})`).join('; ');
+}
+
 function hoverText(c) {
   if (fill.type === 'photodiode') {
-    return `${c.ref} · ${c.nets.sc} / ${c.nets.sd}${c.led ? ` · ${c.ledRef} at corner` : ''}`;
+    const wires = fill.tail && !fill.tail.error && fill.tail.wires;
+    const miss = wires && wires.skipped.find((s) => s.ref === c.ref);
+    return `${c.ref} · ${c.nets.sc} / ${c.nets.sd}${c.led ? ` · ${c.ledRef} at corner` : ''}` +
+      (miss ? ` · not wired: ${miss.why}` : '');
   }
   const n = c.nets;
   return `${n.colA}/${n.colB} · ${n.rowA}/${n.rowB} · ${n.gnd}`;
@@ -947,6 +1099,19 @@ function exportFill() {
       return out;
     })
   };
+  if (fill.tail && !fill.tail.error) {
+    data.cable = {
+      edge: fill.tail.edge,
+      side: fill.tail.side,
+      neckWidth: r(fill.tail.neckWidth),
+      neckLength: fill.tail.neckLength,
+      endWidth: r(fill.tail.endWidth),
+      endLines: fill.tail.endLines,
+      boardOutline: fill.tail.outline.map((v) => [r(v.x), r(v.y)]),
+      wired: fill.tail.wires ? fill.tail.wires.wired : [],
+      notWired: fill.tail.wires ? fill.tail.wires.skipped : []
+    };
+  }
   if (fill.type === 'capacitive') {
     data.groundScheme = fill.groundScheme;
     data.groundNets = fill.groundCount;

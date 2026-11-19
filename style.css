@@ -152,6 +152,13 @@ button.danger {
   color: #fda4af;
 }
 
+/* Cable edge button while waiting for the edge click. */
+button.active {
+  color: #1c0d02;
+  background: #fb923c;
+  border-color: #fb923c;
+}
+
 .params label {
   display: inline-flex;
   align-items: center;

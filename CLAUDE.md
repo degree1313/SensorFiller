@@ -34,12 +34,12 @@ The two `*_template.js` files are generated. Never edit them by hand; rerun
 the extractor (Python standard library only):
 
 ```
-python3 tools/extract_photodiode.py singleunit_corner.kicad_pcb 4b4TCS.kicad_pcb
+python3 tools/extract_photodiode.py singleunit_corner.kicad_pcb 4b4TCS.kicad_pcb LuxTac_4x4.kicad_pcb
 python3 tools/extract_template.py pads.kicad_pcb
 ```
 
-The source `.kicad_pcb` files (`singleunit_corner`, `4b4TCS`, `pads`,
-`single_cell`) are in this folder next to `index.html`. Treat them as
+The source `.kicad_pcb` files (`singleunit_corner`, `4b4TCS`,
+`LuxTac_4x4`, `pads`, `single_cell`) are in this folder next to `index.html`. Treat them as
 read-only snapshots of the lab's boards: never edit them. If a board changes,
 Aaron copies in a new version.
 
@@ -81,14 +81,61 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
   per sensor, so for each power pad (U.1, U.3, C.1, C.2, R.1) the extractor
   follows F.Cu traces to the first via and keeps the path used most often.
   The R.1 trace ends on the right-hand sensor's 3.3V via; duplicates are
-  written once.
+  written once (positions matched to 0.01 mm; matching to 0.0001 mm let
+  float error through and KiCad flagged "holes co-located").
 - Pinout panel lists numbered readout lines, not connector pins: the 4x4
   board has no connector.
+- Tail (step 1 of 3, 2026-11-18): "Cable edge" button, then click an
+  outline edge. Left or right edges only (within 30 degrees of upright),
+  because the wires will run along the sensor rows. `buildPhotodiodeTail`
+  in `photodiode.js` adds a LuxTac-style tail outside the outline: 45 degree
+  taper, neck (width from sensor count at 0.3 mm track pitch + 1 mm each
+  side, length from the Neck setting, default 60 mm), flare, 10 mm end strip
+  wide enough for 2 x sensors + 1 + 6 lines at 0.5 mm. Edge.Cuts and both
+  pours follow the outline with the tail. Refuses edges that are not
+  upright, not beside the sensors, or where the tail would cross the
+  outline.
+- SC/SD wires (step 2 of 3, 2026-11-19), `routePhotodiodeWires` in
+  `photodiode.js`, only when a cable edge is set:
+  - Stubs: the extractor reads `LuxTac_4x4.kicad_pcb` (third argument) and
+    keeps each sensor's F.Cu pad-to-via stub as `signal` in the template.
+    SD: via at (+1.201, -0.650) from the sensor centre, used by 8 of 16
+    LuxTac sensors (3 more within 0.001 mm). SC: every LuxTac sensor differs, so the one whose via is
+    closest to all the others is kept (via at (-1.584, -0.212)). Stubs are
+    joined pad centre to via centre.
+  - Lanes: the via-free strip under each sensor row (computed from the
+    template's vias, 0.1 mm clearance) holds 5 lanes, 0.3 mm apart, from
+    1.49 mm to 2.69 mm below the sensor centre. SC on In2.Cu, SD on B.Cu.
+    The sensor nearest the cable takes the top lane, so drops never cross.
+    A 6th sensor or deeper in a row is not wired (warning).
+  - From each via the wire drops straight down to its lane, runs along the
+    row past the last sensor, then bends 45 degrees into its neck lane
+    (0.3 mm pitch, centred, row 1 at the top). Outer wires bend later so
+    parallel slants stay 0.3 mm apart. Wires stop at the neck end; step 3
+    takes them to the tail end.
+  - Every wire is checked against the others, all vias and the board edge
+    (0.3 mm copper-to-edge, the `.kicad_pro` rule). A sensor that fails is
+    left as ratsnest (no stub either) and listed in the status line with the
+    reason; the canvas shows wires and rings the unwired sensors.
+  - The bottom row's lanes sit below its cells, so the taper starts that
+    much lower. They need Margin of about 0.7 mm: with Margin 0 only one
+    bottom-row sensor of a 4x4 gets wires.
+
+### Tail and routing plan (agreed 2026-11-18)
+
+1. Done: duplicate-via fix, cable-edge picker, tail outline.
+2. Done (2026-11-19): SC/SD stubs from LuxTac and row/neck wires (see the
+   photodiode section above).
+3. Next: vias up to F.Cu at the tail end, lines 0.5 mm apart in the order
+   3.3V, GND, SC1, SD1, ..., LED control; LED control chained on In1.Cu;
+   pinout numbered to match the tail end.
+Defaults until John/mentor answer: own SCL per sensor, no pull-ups on the
+flex, 0.5 mm end spacing.
 
 ### Readout: no mux, multi-bit banging (mentor, 2026-11-18)
 
-The lab's current design is `LuxTac_4x4.kicad_pcb` (from John; in Aaron's
-Downloads, to be copied into this folder). "Try to follow that." It is a
+The lab's current design is `LuxTac_4x4.kicad_pcb` (from John; in this
+folder since 2026-11-19). "Try to follow that." It is a
 0.2 mm polyimide flex, same stackup as `4b4TCS`:
 
 - Head: the same 16-sensor array as `4b4TCS`, at the same positions.
@@ -144,7 +191,22 @@ capacitive cells here, 16 sensors on the photodiode 4x4.
   2026-11-13, on a board of about 100 sensors).
 - Capacitive: export loaded in KiCad 7, zone filled, DRC run. No errors from
   stamping cells next to each other.
-- UI: tested headless with Playwright for both cell types.
+- UI: tested headless with Playwright for both cell types (earlier; no
+  longer installed). Since 2026-11-18 tested by driving headless Edge over
+  the DevTools protocol from a Node script (no installs needed).
+- KiCad DRC can be run here: `C:/Program Files/KiCad/10.0/bin/kicad-cli.exe
+  pcb drc --refill-zones --severity-all -o out.rpt board.kicad_pcb` (put
+  the `.kicad_pro` next to it with the same name). On 2026-11-18 a 40-sensor
+  photodiode export with the 0.1 mm `.kicad_pro` had 0 clearance errors
+  (279 without it). 4x4 with tail, left and right: no errors except the 8
+  unrouted LED-control links.
+- SC/SD wires (2026-11-19), DRC with kicad-cli on 4x4 left and right,
+  4x4 at Margin 0 and 0.7, 5x3, 7x3 (cable right) and 5x8: no clearance,
+  short or pour errors, no isolated 3.3V copper on In2.Cu. Remaining items
+  are expected: `track_dangling` at each wire's neck end (step 3),
+  unconnected `/NMOS Cntrl`, silkscreen labels over pads, missing
+  `tcs`/`lled` libraries. UI checked in headless Edge, no page errors.
+  Not yet opened in KiCad by Aaron.
 
 ## What has NOT been verified
 
