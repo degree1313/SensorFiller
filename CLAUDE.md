@@ -150,6 +150,11 @@ Source files: `singleunit_corner.kicad_pcb` (one unit) and `4b4TCS.kicad_pcb`
     it connected (no isolated copper in DRC). If the line can't be placed,
     it is left as ratsnest and the status line says why.
   - The board is shifted so a left-hand tail stays at positive coordinates.
+- Stiffener (2026-11-19): with a tail, a filled rectangle on User.5 under
+  the fingers, as on LuxTac_4x4. The header (from 4b4TCS) names User.5
+  "BottomStiffenerLayer_pib_0.2" (0.2 mm polyimide on the back). Full
+  end-strip width, 6.29 mm from the tail end (LuxTac's size), so the end is
+  thick and stiff enough for a flex connector. Not copper; DRC unchanged.
 
 ### Tail and routing plan (agreed 2026-11-18)
 
@@ -296,15 +301,13 @@ Answered:
   router assumes one row net and one column net per taxel, so it cannot be
   forked directly. Its net segmentation, DRC, DXF import and Gerber export
   are reusable ideas.
-- Stiffeners (tried 2026-11-19 in commit 623ee59, taken out the same day
-  because Aaron didn't like the look; add back when needed). LuxTac_4x4
-  draws them as filled shapes on User.5, which our header already names
-  "BottomStiffenerLayer_pib_0.2" (0.2 mm polyimide on the back): one under
-  the fingers (full tail width, 6.29 mm from the end; likely needed to
-  reach the thickness an FPC/ZIF connector wants) and one under the sensor
-  head (a rectangle a few mm past the sensors). Its 0.4 mm one (User.6) was
-  under the mux paddle. Open question for the mentor: should the head be
-  stiff, or must it bend?
+- Head stiffener. LuxTac_4x4 also stiffens the sensor head (User.5, a
+  rectangle a few mm past the sensors, inside its ring of holes). Tried
+  2026-11-19 as a shape under the whole drawn outline (commit 623ee59) and
+  taken out: Aaron didn't like the look, and it stops the head bending.
+  Open question for the mentor: should the head be stiff, or must it bend?
+  LuxTac's 0.4 mm stiffener (User.6) was under the mux paddle, so it is
+  not needed.
 - Mounting holes (LuxTac has 4 x 2.2 mm corner holes and 11 x 1.24 mm
   holes in a border around the head), typed-in dimensions or DXF import
   for exact outlines.
