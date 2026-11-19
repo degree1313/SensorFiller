@@ -6,9 +6,11 @@
 // lower board (per-cell ground + shared shield, edge slots, S pour on In2).
 //
 // Every cell is a stamped copy of the template with its nets renamed, so the
-// copper inside each cell matches the hand-drawn cell exactly. The links
-// between cells and the escape routes to a connector are NOT generated:
-// cells on the same net show up as ratsnest lines in KiCad, ready to route.
+// copper inside each cell matches the hand-drawn cell exactly. With a cable
+// edge each board gets a tail (buildCapacitiveTails, shape from tail.js)
+// with its connector, J1 or J2, at the end. The links between cells and the
+// wires to the connectors are NOT generated yet: cells on the same net show
+// up as ratsnest lines in KiCad, ready to route.
 //
 // Output uses the KiCad 7 file format (version 20221018) so KiCad 7, 8, 9
 // and 10 can all open it.
@@ -17,6 +19,20 @@
   const VERSION = 20221018;
   const BOARD_GAP_MM = 15;   // space between the upper and lower boards
   const PAGE_OFFSET = { x: 30, y: 40 };
+
+  // Cable tails, sized from pads.kicad_pcb: its upper tail carries its lines
+  // 0.6 mm apart on F.Cu, the lower one 0.46 mm apart on B.Cu; each tail end
+  // is as wide as its connector plus 0.325 mm each side (25.5 mm for J1,
+  // 14.5 mm for J2), and the pad centres sit CONNECTOR_INSET mm from the end.
+  const CAP_TAIL = {
+    pitch: { upper: 0.6, lower: 0.46 },
+    traceWidth: 0.2,
+    sideKeep: 1.0,
+    minNeck: 4,
+    endSide: 0.325,
+    endLength: 8
+  };
+  const CONNECTOR_INSET = { upper: 2.228, lower: 2.473 };
   const EDGE_W = 0.05;
 
   function uuid() {
@@ -128,6 +144,38 @@
     return out;
   }
 
+  // One tail per board on the same cable edge (the two boards are the same
+  // shape, stacked). Each neck carries that board's connector lines; the end
+  // fits the connector. Returns the upper tail with the lower one in .lower,
+  // or { error }. No wires yet.
+  function buildCapacitiveTails(fill, tpl, edgeIndex, neckLength) {
+    if (edgeIndex == null) return null;
+    const po = (fill.pinout && fill.pinout.raw) || buildPinout(fill, tpl);
+    const shape = (side) => {
+      const pads = (tpl.connectors && tpl.connectors[side] && tpl.connectors[side].pads) || [];
+      const half = pads.length
+        ? Math.max(...pads.map((p) => Math.abs(p.at[0]) + p.size[0] / 2)) + CAP_TAIL.endSide : 0;
+      const lines = po[side] ? po[side].used : 0;
+      return window.buildTailShape({
+        cells: fill.cells,
+        poly: fill.poly,
+        edgeIndex,
+        above: tpl.pitch / 2,
+        below: tpl.pitch / 2,
+        neckWidth: Math.max(CAP_TAIL.minNeck,
+          (lines - 1) * CAP_TAIL.pitch[side] + CAP_TAIL.traceWidth + 2 * CAP_TAIL.sideKeep),
+        neckLength,
+        endWidth: 2 * half,
+        endLength: CAP_TAIL.endLength
+      });
+    };
+    const upper = shape('upper');
+    if (!upper || upper.error) return upper;
+    const lower = shape('lower');
+    if (!lower || lower.error) return lower;
+    return { ...upper, lower };
+  }
+
   function generateKicadPcb(fill, tpl) {
     if (!fill || !fill.cells.length) throw new Error('Nothing to export: fill the outline first.');
     if (!tpl) throw new Error('cell_template.js is missing.');
@@ -139,10 +187,18 @@
     }
 
     const xs = fill.poly.map((v) => v.x);
-    const width = Math.max(...xs) - Math.min(...xs);
 
-    const upperOff = { x: PAGE_OFFSET.x, y: PAGE_OFFSET.y };
-    const lowerOff = { x: PAGE_OFFSET.x + width + BOARD_GAP_MM, y: PAGE_OFFSET.y };
+    // With a cable edge each board has its own tail (buildCapacitiveTails);
+    // the outlines include them. Boards sit side by side at positive x.
+    const tail = fill.tail && !fill.tail.error ? fill.tail : null;
+    const shapes = { upper: tail ? tail.outline : fill.poly, lower: tail ? tail.lower.outline : fill.poly };
+    const minX = (pts) => Math.min(...pts.map((v) => v.x));
+    const maxX = (pts) => Math.max(...pts.map((v) => v.x));
+    const upperOff = { x: PAGE_OFFSET.x - minX(shapes.upper), y: PAGE_OFFSET.y };
+    const lowerOff = {
+      x: upperOff.x + maxX(shapes.upper) + BOARD_GAP_MM - minX(shapes.lower),
+      y: PAGE_OFFSET.y
+    };
 
     // ---- nets -------------------------------------------------------------
     const netIds = new Map([['', 0]]);
@@ -174,8 +230,8 @@
       `  (gr_text ${q(s)} (at ${f(p.x)} ${f(p.y)}) (layer ${q(layer)}) (tstamp ${q(uuid())})\n` +
       `    (effects (font (size ${f(size)} ${f(size)}) (thickness ${f(size * 0.15)})) (justify left)))`);
 
-    const outline = (off) => {
-      const pts = fill.poly.map((v) => ({ x: v.x + off.x, y: v.y + off.y }));
+    const outline = (off, shape) => {
+      const pts = shape.map((v) => ({ x: v.x + off.x, y: v.y + off.y }));
       pts.forEach((p, i) => line(p, pts[(i + 1) % pts.length], 'Edge.Cuts'));
       return pts;
     };
@@ -189,7 +245,7 @@
     };
 
     // ---- upper board ------------------------------------------------------
-    outline(upperOff);
+    outline(upperOff, shapes.upper);
     text(`UPPER sensing layer · ${fill.rowCount}x${fill.colCount} grid · ${fill.cells.length} cells`,
       { x: upperOff.x, y: upperOff.y - 4 }, 'Cmts.User');
 
@@ -203,7 +259,7 @@
     });
 
     // ---- lower board ------------------------------------------------------
-    const lowerPts = outline(lowerOff);
+    const lowerPts = outline(lowerOff, shapes.lower);
     text(`LOWER sensing layer · ground: ${fill.groundScheme}`,
       { x: lowerOff.x, y: lowerOff.y - 4 }, 'Cmts.User');
 
@@ -235,8 +291,11 @@
       `  )`);
 
     // ---- connectors -------------------------------------------------------
-    // Rebuilt from the pad geometry of pads.kicad_pcb, placed just below each
-    // board's outline, centred. Move them (and add the flex tail) in KiCad.
+    // Rebuilt from the pad geometry of pads.kicad_pcb. With a cable edge each
+    // sits at the end of its board's tail, turned so the fingers point along
+    // the tail (a turn, not a mirror, so pin 1 keeps its physical side) and
+    // CONNECTOR_INSET[side] from the tail end, as on pads.kicad_pcb. Without
+    // one they sit just below each board's outline, centred.
     // script.js keeps buildPinout's result in fill.pinout.raw (fill.pinout
     // itself holds the tables for the pinout panel).
     const pinout = (fill.pinout && fill.pinout.raw) || buildPinout(fill, tpl);
@@ -249,22 +308,36 @@
       const po = pinout[side];
       if (!src || !po) return;
       const netOf = new Map(po.pins.map((p) => [p.pin, p.net]));
-      const at = { x: off.x + midX, y: off.y + below };
+      const t = tail && (side === 'upper' ? tail : tail.lower);
+      // Turn (x, y) from the template's "tail points down" to the tail's
+      // direction: right turns it to (y, -x), left to (-y, x).
+      const turn = !t ? (p) => p : t.dir > 0 ? (p) => ({ x: p.y, y: -p.x }) : (p) => ({ x: -p.y, y: p.x });
+      const size = (s) => (t ? [s[1], s[0]] : s);
+      const at = t
+        ? { x: off.x + t.end - t.dir * CONNECTOR_INSET[side], y: off.y + t.yc }
+        : { x: off.x + midX, y: off.y + below };
       const xsP = src.pads.map((p) => p.at[0]);
       const half = (Math.max(...xsP) - Math.min(...xsP)) / 2 + 1;
       const pads = src.pads.map((p) => {
         const n = netOf.get(p.num);
-        return `    (pad ${q(p.num)} ${p.type} ${p.shape} (at ${f(p.at[0])} ${f(p.at[1])}) ` +
-          `(size ${f(p.size[0])} ${f(p.size[1])}) (layers ${p.layers.map(q).join(' ')})` +
+        const pp = turn({ x: p.at[0], y: p.at[1] });
+        const sz = size(p.size);
+        return `    (pad ${q(p.num)} ${p.type} ${p.shape} (at ${f(pp.x)} ${f(pp.y)}) ` +
+          `(size ${f(sz[0])} ${f(sz[1])}) (layers ${p.layers.map(q).join(' ')})` +
           (n ? ` (net ${net(n)} ${q(n)})` : '') + ` (tstamp ${q(uuid())}))`;
       }).join('\n');
+      const refAt = turn({ x: 0, y: -3 });
+      const valAt = turn({ x: 0, y: 3 });
+      const c0 = turn({ x: -half, y: -2.2 });
+      const c1 = turn({ x: half, y: 2.2 });
       items.push(
         `  (footprint ${q(src.footprint)} (layer "F.Cu") (tstamp ${q(uuid())}) (at ${f(at.x)} ${f(at.y)})\n` +
-        `    (fp_text reference ${q(po.ref)} (at 0 -3) (layer "F.SilkS") (tstamp ${q(uuid())})\n` +
+        `    (fp_text reference ${q(po.ref)} (at ${f(refAt.x)} ${f(refAt.y)}) (layer "F.SilkS") (tstamp ${q(uuid())})\n` +
         `      (effects (font (size 1 1) (thickness 0.15))))\n` +
-        `    (fp_text value ${q(src.footprint)} (at 0 3) (layer "F.Fab") (tstamp ${q(uuid())})\n` +
+        `    (fp_text value ${q(src.footprint)} (at ${f(valAt.x)} ${f(valAt.y)}) (layer "F.Fab") (tstamp ${q(uuid())})\n` +
         `      (effects (font (size 1 1) (thickness 0.15))))\n` +
-        `    (fp_rect (start ${f(-half)} -2.2) (end ${f(half)} 2.2) ` +
+        `    (fp_rect (start ${f(Math.min(c0.x, c1.x))} ${f(Math.min(c0.y, c1.y))}) ` +
+        `(end ${f(Math.max(c0.x, c1.x))} ${f(Math.max(c0.y, c1.y))}) ` +
         `(stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd") (tstamp ${q(uuid())}))\n` +
         pads + '\n  )');
     };
@@ -335,5 +408,6 @@
 
   window.generateKicadPcb = generateKicadPcb;
   window.buildPinout = buildPinout;
+  window.buildCapacitiveTails = buildCapacitiveTails;
   window.generateKicadPro = generateKicadPro;
 })();

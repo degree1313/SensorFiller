@@ -26,6 +26,7 @@ No build step and no dependencies. Open `index.html` in a browser.
 | `photodiode.js` | photodiode pinout and KiCad 10 export |
 | `photodiode_template.js` | generated: photodiode unit footprints, pitch, header, pours |
 | `kicad.js` | capacitive pinout and KiCad 7-format export |
+| `tail.js` | cable tail outline shared by both cell types (`buildTailShape`) |
 | `cell_template.js` | generated: capacitive cell copper and connectors |
 | `tools/extract_photodiode.py` | rebuilds `photodiode_template.js` |
 | `tools/extract_template.py` | rebuilds `cell_template.js` |
@@ -213,6 +214,34 @@ capacitive cells here, 16 sensors on the photodiode 4x4.
   carrying 0.1 mm clearance rules, because the cell is drawn at 0.1 mm.
 - Known issue in the source cell, not the tool: one G-to-S clearance of
   0.0989 mm on B.Cu of the lower cell, so DRC shows one error per cell.
+- Tails (capacitive step 1 of 3, 2026-11-19): the same "Cable edge" button
+  and Neck setting as the photodiode. `buildCapacitiveTails` in `kicad.js`
+  gives each board its own tail on that edge (shape from `tail.js`), sized
+  from `pads.kicad_pcb`: neck = connector lines at 0.6 mm (upper, F.Cu
+  there) or 0.46 mm (lower, B.Cu there) + 1 mm each side; end as wide as
+  the connector + 0.325 mm each side (J1 25.5 mm, J2 14.5 mm), 8 mm long.
+  J1 and J2 sit at the tail ends, turned so the fingers run along the tail
+  (a turn, not a mirror: pin 1 is at the bottom for a right-hand tail, at
+  the top for a left one), pad centres 2.228 mm (J1) and 2.473 mm (J2) from
+  the end as on `pads.kicad_pcb`. The S pour follows the lower outline with
+  its tail. `pads.kicad_pcb`'s tails bend 90 degrees; ours are straight.
+  No wires yet. DRC on 3x8 (right) and 4x2 (left) boards: same counts as
+  without tails (24 or 8 known cell clearance errors, ratsnest), nothing new.
+
+### Capacitive wiring plan (agreed 2026-11-19), from `pads.kicad_pcb`
+
+1. Done: tails and connectors (above).
+2. Next: upper board. `pads.kicad_pcb` joins row nets cell to cell on In1
+   and column nets on In2 or In1; each row leaves on the right, each column
+   over the top edge, and all 22 lines run on F.Cu into the tail. Plan:
+   extract the cell-to-cell link copper from `pads.kicad_pcb`, stamp it where
+   the neighbour exists, run escapes to the cable side (columns via the
+   nearer top or bottom edge), renumber J1 so lines don't cross.
+3. Then: lower board. Each cell's own `G<n>` runs along the gap between rows
+   (In1/In2, about 3 per gap) to the cable side, then down a B.Cu bus along
+   the edge into the tail to J2, with S. Warn when a row is too long or J2
+   is full; renumber J2.
+The pressure grid (`rows<n>`, `cols<n>`) stays out; its J1 pins stay empty.
 
 ## What has been verified
 
@@ -289,8 +318,9 @@ Answered:
 
 ## Not done yet
 
-- Capacitive routing. Nothing routes its cell-to-cell links or escape
-  traces (the photodiode board is wired, see Cell type 1). An earlier
+- Capacitive wiring (steps 2 and 3 of the plan in Cell type 2). The tails
+  and connectors exist; nothing routes the cell-to-cell links or the wires
+  to J1/J2 yet. An earlier
   session started on a flex tail plus Freerouting autoroute for that
   board, but that code was never delivered and is lost. The approach was:
   split the two-board file by the gap between outlines, lock the stamped cell

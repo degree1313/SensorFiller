@@ -176,16 +176,19 @@ function drawCable() {
 
   if (fill && fill.tail && !fill.tail.error) {
     const k = pxPerMm();
-    const pts = fill.tail.tail.map((p) => ({ x: fill.origin.x + p.x * k, y: fill.origin.y + p.y * k }));
-    tracePoints(pts, true);
-    ctx.save();
-    ctx.fillStyle = 'rgba(251, 146, 60, 0.10)';
-    ctx.fill();
-    ctx.setLineDash([6, 5]);
-    ctx.strokeStyle = COLORS.cable;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.restore();
+    // Capacitive: the lower board's tail (fainter) under the upper one.
+    [fill.tail.lower, fill.tail].filter(Boolean).forEach((t, i, all) => {
+      const pts = t.tail.map((p) => ({ x: fill.origin.x + p.x * k, y: fill.origin.y + p.y * k }));
+      tracePoints(pts, true);
+      ctx.save();
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.10)';
+      ctx.fill();
+      ctx.setLineDash(i < all.length - 1 ? [2, 4] : [6, 5]);
+      ctx.strokeStyle = COLORS.cable;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    });
   }
   if (fill && fill.tail && !fill.tail.error && fill.tail.wires) {
     const k = pxPerMm();
@@ -347,7 +350,7 @@ function updateUI() {
   fillBtn.disabled = n < 3;
   exportBtn.disabled = !fill || fill.cells.length === 0;
   kicadBtn.disabled = exportBtn.disabled;
-  cableBtn.disabled = !closed || cellType() !== 'photodiode';
+  cableBtn.disabled = !closed;
   cableBtn.classList.toggle('active', pickingEdge);
 
   fillStat.hidden = !fill;
@@ -367,6 +370,11 @@ function updateUI() {
     statusText.textContent = `Cell r${hoverCell.row} c${hoverCell.col} · ${hoverText(hoverCell)}`;
   } else if (tail && tail.error) {
     statusText.textContent = `Cable edge: ${tail.error}`;
+  } else if (tail && tail.lower) {
+    statusText.textContent =
+      `Filled · tails on the ${tail.side}: upper neck ${tail.neckWidth.toFixed(1)} mm to J1, ` +
+      `lower neck ${tail.lower.neckWidth.toFixed(1)} mm to J2, ${tail.neckLength} mm long ` +
+      '(wires come in the next steps)';
   } else if (tail) {
     statusText.textContent =
       `Filled · tail on the ${tail.side}: neck ${tail.neckWidth.toFixed(1)} × ${tail.neckLength} mm, ` +
@@ -595,9 +603,8 @@ function updateCellTypeUI() {
     ? `Cell ${t.pitchX} × ${t.pitchY} mm · pad ${t.tpl.pad} mm`
     : `Cell ${t.pitchX} × ${t.pitchY} mm`;
   groundLabel.hidden = cellType() !== 'capacitive';
-  // The tail is photodiode-only for now.
-  neckLabel.hidden = cellType() !== 'photodiode';
-  if (cellType() !== 'photodiode') pickingEdge = false;
+  // Both cell types can have a cable tail (tail.js).
+  neckLabel.hidden = false;
 }
 
 function num(input, fallback) {
@@ -773,6 +780,8 @@ function buildFill(cells, p, origin, poly) {
     if (result.tail && !result.tail.error) result.pinout = window.buildPhotodiodePinout(result);
   } else {
     buildCapacitive(result);
+    // One tail per board (upper, and lower in .lower), ending in J1 / J2.
+    result.tail = window.buildCapacitiveTails(result, window.CELL_TEMPLATE, cableEdge, num(neckInput, 60));
   }
   return result;
 }
@@ -1132,6 +1141,13 @@ function exportFill() {
       notWired: fill.tail.wires ? fill.tail.wires.skipped : [],
       ledControl: fill.tail.wires ? fill.tail.wires.nmos : null
     };
+    if (fill.tail.lower) {
+      data.cable.lower = {
+        neckWidth: r(fill.tail.lower.neckWidth),
+        endWidth: r(fill.tail.lower.endWidth),
+        boardOutline: fill.tail.lower.outline.map((v) => [r(v.x), r(v.y)])
+      };
+    }
   }
   if (fill.type === 'capacitive') {
     data.groundScheme = fill.groundScheme;

@@ -129,8 +129,7 @@
     powerLines: 6,     // 3 x 3.3V + 3 x GND at the tail end
     sideKeep: 1.0,     // copper-free border along each side of the neck
     minNeck: 4,
-    endLength: 10,     // straight end strip where the lines finish
-    maxTilt: 30        // degrees from vertical the cable edge may lean
+    endLength: 10      // straight end strip where the lines finish
   };
 
   function inside(p, poly) {
@@ -155,104 +154,30 @@
   }
 
   // Tail for the cable edge (outline edge index from vertex edgeIndex to the
-  // next one). All in mm, outline coordinates. Returns { error } when the
-  // edge can't take a tail.
+  // next one), drawn by buildTailShape in tail.js. All in mm, outline
+  // coordinates. Returns { error } when the edge can't take a tail.
   function buildPhotodiodeTail(fill, edgeIndex, neckLength) {
     const tpl = window.PHOTODIODE_TEMPLATE;
-    const poly = fill.poly;
-    const n = poly.length;
-    if (edgeIndex == null || edgeIndex < 0 || edgeIndex >= n) return null;
-    if (!fill.cells.length) return { error: 'Fill the outline first.' };
-
-    const A = poly[edgeIndex];
-    const B = poly[(edgeIndex + 1) % n];
-    const dx = B.x - A.x;
-    const dy = B.y - A.y;
-    if (Math.abs(dx) > Math.abs(dy) * Math.tan((TAIL.maxTilt * Math.PI) / 180)) {
-      return { error: `Pick a left or right edge (within ${TAIL.maxTilt}° of upright): the wires run along the sensor rows.` };
-    }
-
-    // Which way is outside?
-    const mid = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
-    const out = inside({ x: mid.x + 0.5, y: mid.y }, poly) ? -1 : 1;
-
-    // The taper starts on the part of the edge that runs alongside the sensors.
-    const ys = fill.cells.map((c) => c.y);
-    const top = Math.max(Math.min(...ys) - tpl.pitchY / 2, Math.min(A.y, B.y));
+    const sensors = fill.cells.length;
     // The bottom row's wires run in the strip under it, a little below the
     // cell, so the taper starts low enough to take them (wire + edge gap).
     const lanes = laneOffsets(tpl);
     const below = Math.max(tpl.pitchY / 2,
       (lanes.length ? lanes[lanes.length - 1] : 0) + WIRE.width / 2 + WIRE.edgeClearance + 0.01);
-    const bot = Math.min(Math.max(...ys) + below, Math.max(A.y, B.y));
-    if (bot - top < 1) return { error: 'Pick an edge that runs alongside the sensors.' };
-
-    const xAt = (y) => A.x + (dx * (y - A.y)) / dy;
-    const pTop = { x: xAt(top), y: top };
-    const pBot = { x: xAt(bot), y: bot };
-    const yc = (top + bot) / 2;
-
-    const sensors = fill.cells.length;
-    const neckW = Math.max(TAIL.minNeck,
-      (sensors - 1) * TAIL.trackPitch + TAIL.traceWidth + 2 * TAIL.sideKeep);
     const endLines = 2 * sensors + 1 + TAIL.powerLines; // SC + SD per sensor, LED control, power
-    const endW = Math.max(neckW, (endLines - 1) * TAIL.endPitch + TAIL.traceWidth + 2 * TAIL.sideKeep);
-
-    const x0 = out > 0 ? Math.max(pTop.x, pBot.x) : Math.min(pTop.x, pBot.x);
-    const taperL = Math.max(2, Math.abs(bot - top - neckW) / 2);
-    const flareL = (endW - neckW) / 2;
-    const x1 = x0 + out * taperL;
-    const x2 = x1 + out * neckLength;
-    const x3 = x2 + out * flareL;
-    const x4 = x3 + out * TAIL.endLength;
-
-    const path = [
-      pTop,
-      { x: x1, y: yc - neckW / 2 }, { x: x2, y: yc - neckW / 2 },
-      { x: x3, y: yc - endW / 2 }, { x: x4, y: yc - endW / 2 },
-      { x: x4, y: yc + endW / 2 }, { x: x3, y: yc + endW / 2 },
-      { x: x2, y: yc + neckW / 2 }, { x: x1, y: yc + neckW / 2 },
-      pBot
-    ];
-    const same = (p, q) => Math.abs(p.x - q.x) < 1e-6 && Math.abs(p.y - q.y) < 1e-6;
-    const tail = path.filter((p, i) => i === 0 || !same(p, path[i - 1]));
-
-    // The tail must not run back across the outline.
-    for (let i = 0; i + 1 < tail.length; i++) {
-      for (let k = 0; k < n; k++) {
-        if (k === edgeIndex) continue;
-        if (crosses(tail[i], tail[i + 1], poly[k], poly[(k + 1) % n])) {
-          return { error: 'The tail would cross the outline here. Pick an outer edge.' };
-        }
-      }
-    }
-
-    // Board outline: the drawn outline with the tail spliced into the edge.
-    const ordered = A.y <= B.y ? tail : [...tail].reverse();
-    const outline = [];
-    poly.forEach((p, i) => {
-      outline.push(p);
-      if (i === edgeIndex) ordered.forEach((q) => outline.push(q));
-    });
-    const board = outline.filter((p, i) => !same(p, outline[(i + outline.length - 1) % outline.length]));
-
-    const result = {
-      edge: edgeIndex,
-      side: out > 0 ? 'right' : 'left',
-      tail,
-      outline: board,
-      neckWidth: neckW,
+    const result = window.buildTailShape({
+      cells: fill.cells,
+      poly: fill.poly,
+      edgeIndex,
+      above: tpl.pitchY / 2,
+      below,
+      neckWidth: Math.max(TAIL.minNeck, (sensors - 1) * TAIL.trackPitch + TAIL.traceWidth + 2 * TAIL.sideKeep),
       neckLength,
-      endWidth: endW,
-      endLines,
-      length: Math.abs(x4 - x0),
-      dir: out,
-      yc,
-      neckStart: x1,
-      neckEnd: x2,
-      flareEnd: x3,
-      end: x4
-    };
+      endWidth: (endLines - 1) * TAIL.endPitch + TAIL.traceWidth + 2 * TAIL.sideKeep,
+      endLength: TAIL.endLength
+    });
+    if (!result || result.error) return result;
+    result.endLines = endLines;
     result.wires = routePhotodiodeWires(fill, result, tpl);
     return result;
   }
